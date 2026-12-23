@@ -1,0 +1,92 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Chakra Petch', sans-serif;
+    --font-body: 'Plus Jakarta Sans', sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #06090f;
+    color: #e2e8f0;
+    font-family: var(--font-body);
+    overflow: hidden;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tab {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom thin dark scrollbars */
+.archive-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.45) transparent;
+}
+.archive-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.archive-scroll::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.45);
+  border-radius: 9999px;
+}
+.archive-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Subtle digital glitch overlay during Distortion phase (disabled under reduced motion) */
+@keyframes distortionScan {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0.14;
+  }
+  50% {
+    opacity: 0.24;
+  }
+  100% {
+    transform: translateY(100%);
+    opacity: 0.08;
+  }
+}
+
+.distortion-scanline {
+  animation: distortionScan 2.6s linear infinite;
+}
+
+@keyframes titleReveal {
+  0% {
+    opacity: 0;
+    letter-spacing: 0.36em;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    letter-spacing: 0.16em;
+    transform: translateY(0);
+  }
+}
+
+.title-reveal {
+  animation: titleReveal 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .distortion-scanline,
+  .title-reveal {
+    animation: none !important;
+  }
+}
