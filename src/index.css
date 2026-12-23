@@ -84,9 +84,33 @@
   animation: titleReveal 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes voiceWave {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.voice-bar {
+  transform-origin: bottom center;
+  animation: voiceWave 0.62s ease-in-out infinite;
+}
+
+.voice-bar-delay-1 {
+  animation-delay: 0.14s;
+}
+
+.voice-bar-delay-2 {
+  animation-delay: 0.28s;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .distortion-scanline,
-  .title-reveal {
+  .title-reveal,
+  .voice-bar {
     animation: none !important;
   }
 }

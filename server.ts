@@ -14,6 +14,29 @@ import {
   viewFor,
   type MatchState,
 } from './src/shared/engine';
+import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
+import {
+  closeDatabase,
+  dbConsumeEmailToken,
+  dbCountUsers,
+  dbDeleteSession,
+  dbDeleteSessionsForUser,
+  dbFindUserByEmail,
+  dbFindUserById,
+  dbFindUserBySessionHash,
+  dbGetMatchesForUser,
+  dbInsertEmailToken,
+  dbInsertSession,
+  dbInsertUser,
+  dbMarkUserVerified,
+  dbRecordMatchResult,
+  dbUpdateUserPassword,
+  dbUpdateUserProfile,
+  initDatabase,
+  isDatabaseEnabled,
+  isDatabaseReady,
+  type PersistedUser,
+} from './src/db/neon';
 import { SCENARIOS, getScenarioBySlug } from './src/shared/scenarios';
 import {
   ArchiveVerifyPayload,
@@ -73,11 +96,12 @@ interface EmailTokenRecord {
   usedAt: number | null;
 }
 
-// In-memory persistence (PostgreSQL/Prisma adapter boundary documented in .env.example)
+// In-memory fallback stores (used only when DATABASE_URL is not configured)
 const usersById = new Map<string, UserRecord>();
 const usersByEmail = new Map<string, string>();
 const sessionsByHash = new Map<string, SessionRecord>();
 const emailTokensByHash = new Map<string, EmailTokenRecord>();
+const matchHistoryMemory: Array<{ userId: string; id: string; roomCode: string; scenarioSlug: string; round: number; winner: 'investigators' | 'corrupted'; teamScore: number; requiredScore: number; role: Role; won: boolean; bonus: number; playerCount: number; createdAt: number }> = [];
 const rooms = new Map<string, MatchState>();
 const userRoomMap = new Map<string, string>();
 const statsRecordedForRound = new Set<string>();
@@ -109,7 +133,7 @@ function checkRateLimit(key: string, maxRequests: number, windowMs: number): boo
   return true;
 }
 
-function toPublicUser(user: UserRecord): UserProfile {
+function toPublicUser(user: UserRecord | PersistedUser): UserProfile {
   return {
     id: user.id,
     email: user.email,
@@ -124,17 +148,37 @@ function toPublicUser(user: UserRecord): UserProfile {
   };
 }
 
-function createSession(userId: string): { rawToken: string; expiresAt: number } {
+async function getUserById(id: string): Promise<UserRecord | null> {
+  if (isDatabaseReady()) return dbFindUserById(id);
+  return usersById.get(id) ?? null;
+}
+
+async function getUserByEmail(email: string): Promise<UserRecord | null> {
+  const norm = email.toLowerCase();
+  if (isDatabaseReady()) return dbFindUserByEmail(norm);
+  const id = usersByEmail.get(norm);
+  return id ? (usersById.get(id) ?? null) : null;
+}
+
+async function createSession(userId: string): Promise<{ rawToken: string; expiresAt: number }> {
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashToken(rawToken);
   const expiresAt = Date.now() + SESSION_TTL_MS;
-  sessionsByHash.set(tokenHash, { tokenHash, userId, expiresAt });
+  if (isDatabaseReady()) {
+    await dbInsertSession(tokenHash, userId, expiresAt);
+  } else {
+    sessionsByHash.set(tokenHash, { tokenHash, userId, expiresAt });
+  }
   return { rawToken, expiresAt };
 }
 
-function getUserFromToken(rawToken: string | undefined | null): UserRecord | null {
+async function getUserFromToken(rawToken: string | undefined | null): Promise<UserRecord | null> {
   if (!rawToken) return null;
-  const sess = sessionsByHash.get(hashToken(rawToken));
+  const tokenHash = hashToken(rawToken);
+  if (isDatabaseReady()) {
+    return dbFindUserBySessionHash(tokenHash);
+  }
+  const sess = sessionsByHash.get(tokenHash);
   if (!sess) return null;
   if (sess.expiresAt < Date.now()) {
     sessionsByHash.delete(sess.tokenHash);
@@ -155,15 +199,21 @@ function extractRequestToken(req: express.Request): string | null {
   return null;
 }
 
-function createEmailToken(userId: string, purpose: 'verify' | 'reset'): string {
+async function createEmailToken(userId: string, purpose: 'verify' | 'reset'): Promise<string> {
   const raw = crypto.randomBytes(24).toString('base64url');
-  emailTokensByHash.set(hashToken(raw), {
-    tokenHash: hashToken(raw),
-    userId,
-    purpose,
-    expiresAt: Date.now() + 1000 * 60 * 30,
-    usedAt: null,
-  });
+  const tokenHash = hashToken(raw);
+  const expiresAt = Date.now() + 1000 * 60 * 30;
+  if (isDatabaseReady()) {
+    await dbInsertEmailToken(tokenHash, userId, purpose, expiresAt);
+  } else {
+    emailTokensByHash.set(tokenHash, {
+      tokenHash,
+      userId,
+      purpose,
+      expiresAt,
+      usedAt: null,
+    });
+  }
   return raw;
 }
 
@@ -190,7 +240,63 @@ function sanitizeText(raw: string): string {
 }
 
 function isLiveKitConfigured(): boolean {
-  return Boolean(process.env.LIVEKIT_URL && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET);
+  return Boolean(
+    process.env.LIVEKIT_URL?.trim() &&
+      process.env.LIVEKIT_API_KEY?.trim() &&
+      process.env.LIVEKIT_API_SECRET?.trim()
+  );
+}
+
+function toLiveKitHttpUrl(rawUrl: string): string {
+  if (rawUrl.startsWith('wss://')) return `https://${rawUrl.slice(6)}`;
+  if (rawUrl.startsWith('ws://')) return `http://${rawUrl.slice(5)}`;
+  return rawUrl;
+}
+
+function getLiveKitRoomService(): RoomServiceClient | null {
+  if (!isLiveKitConfigured()) return null;
+  const host = toLiveKitHttpUrl(process.env.LIVEKIT_URL!.trim());
+  return new RoomServiceClient(
+    host,
+    process.env.LIVEKIT_API_KEY!.trim(),
+    process.env.LIVEKIT_API_SECRET!.trim()
+  );
+}
+
+function removeParticipantFromLiveKit(roomCode: string, identity: string): void {
+  const client = getLiveKitRoomService();
+  if (!client) return;
+  const roomName = `ml-room-${roomCode}`;
+  void client.removeParticipant(roomName, identity).catch(() => {
+    // Ignore when participant/room does not currently exist in LiveKit
+  });
+}
+
+async function issueLiveKitToken(user: UserRecord, roomCode: string): Promise<{
+  url: string;
+  token: string;
+  roomName: string;
+  roomCode: string;
+  identity: string;
+}> {
+  const url = process.env.LIVEKIT_URL!.trim();
+  const apiKey = process.env.LIVEKIT_API_KEY!.trim();
+  const apiSecret = process.env.LIVEKIT_API_SECRET!.trim();
+  const roomName = `ml-room-${roomCode}`;
+  const at = new AccessToken(apiKey, apiSecret, {
+    identity: user.id,
+    name: user.displayName,
+    ttl: '1h',
+  });
+  at.addGrant({
+    roomJoin: true,
+    room: roomName,
+    canPublish: true,
+    canSubscribe: true,
+    canPublishData: false,
+  });
+  const token = await at.toJwt();
+  return { url, token, roomName, roomCode, identity: user.id };
 }
 
 const app = express();
@@ -227,7 +333,7 @@ const ResetSchema = z.object({
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
-    persistence: process.env.DATABASE_URL ? 'postgres_configured' : 'in_memory',
+    persistence: isDatabaseReady() ? 'neon_postgres' : isDatabaseEnabled() ? 'postgres_unavailable' : 'in_memory',
     voiceConfigured: isLiveKitConfigured(),
     emailConfigured: Boolean(process.env.RESEND_API_KEY),
   });
@@ -259,46 +365,56 @@ app.post('/api/auth/register', async (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid registration details.' });
   }
-  const email = parsed.data.email.toLowerCase();
-  if (usersByEmail.has(email)) {
-    return res.status(409).json({ error: 'An account with that email already exists.' });
+  try {
+    const email = parsed.data.email.toLowerCase();
+    const existing = await getUserByEmail(email);
+    if (existing) {
+      return res.status(409).json({ error: 'An account with that email already exists.' });
+    }
+    const passwordHash = await bcrypt.hash(parsed.data.password, 10);
+    const id = `usr-${crypto.randomUUID()}`;
+    const userCount = isDatabaseReady() ? await dbCountUsers() : usersById.size;
+    const color = parsed.data.avatarColor ?? AVATAR_COLORS[userCount % AVATAR_COLORS.length];
+    const emailConfigured = Boolean(process.env.RESEND_API_KEY);
+    const newUser: UserRecord = {
+      id,
+      email,
+      displayName: sanitizeText(parsed.data.displayName),
+      passwordHash,
+      avatarColor: color,
+      verifiedAt: emailConfigured ? null : Date.now(),
+      stats: {
+        played: 0,
+        wins: 0,
+        winsByRole: { investigator: 0, archivist: 0, corrupted: 0 },
+      },
+      createdAt: Date.now(),
+    };
+    const user = isDatabaseReady() ? await dbInsertUser(newUser) : newUser;
+    if (!isDatabaseReady()) {
+      usersById.set(id, user);
+      usersByEmail.set(email, id);
+    }
+
+    const verifyToken = await createEmailToken(id, 'verify');
+    const { rawToken, expiresAt } = await createSession(id);
+    res.cookie(SESSION_COOKIE, rawToken, {
+      httpOnly: true,
+      sameSite: IS_PROD ? 'none' : 'lax',
+      secure: IS_PROD,
+      partitioned: IS_PROD,
+      expires: new Date(expiresAt),
+    });
+
+    return res.status(201).json({
+      token: rawToken,
+      user: toPublicUser(user),
+      devVerifyToken: emailConfigured ? undefined : verifyToken,
+    });
+  } catch (err) {
+    console.error('[auth/register] error:', (err as Error).message);
+    return res.status(500).json({ error: 'Unable to create account right now.' });
   }
-  const passwordHash = await bcrypt.hash(parsed.data.password, 10);
-  const id = `usr-${crypto.randomUUID()}`;
-  const color = parsed.data.avatarColor ?? AVATAR_COLORS[usersById.size % AVATAR_COLORS.length];
-  const emailConfigured = Boolean(process.env.RESEND_API_KEY);
-  const user: UserRecord = {
-    id,
-    email,
-    displayName: sanitizeText(parsed.data.displayName),
-    passwordHash,
-    avatarColor: color,
-    // In local mode without an SMTP provider, auto-verify so players can enter immediately
-    verifiedAt: emailConfigured ? null : Date.now(),
-    stats: {
-      played: 0,
-      wins: 0,
-      winsByRole: { investigator: 0, archivist: 0, corrupted: 0 },
-    },
-    createdAt: Date.now(),
-  };
-  usersById.set(id, user);
-  usersByEmail.set(email, id);
-
-  const verifyToken = createEmailToken(id, 'verify');
-  const { rawToken, expiresAt } = createSession(id);
-  res.cookie(SESSION_COOKIE, rawToken, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: IS_PROD,
-    expires: new Date(expiresAt),
-  });
-
-  return res.status(201).json({
-    token: rawToken,
-    user: toPublicUser(user),
-    devVerifyToken: emailConfigured ? undefined : verifyToken,
-  });
 });
 
 app.post('/api/auth/login', async (req, res) => {
@@ -310,116 +426,228 @@ app.post('/api/auth/login', async (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({ error: 'Please enter a valid email and password.' });
   }
-  const email = parsed.data.email.toLowerCase();
-  const userId = usersByEmail.get(email);
-  const user = userId ? usersById.get(userId) : undefined;
-  if (!user) {
-    return res.status(401).json({ error: 'Invalid email or password.' });
+  try {
+    const email = parsed.data.email.toLowerCase();
+    const user = await getUserByEmail(email);
+    if (!user) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+    const ok = await bcrypt.compare(parsed.data.password, user.passwordHash);
+    if (!ok) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+    const { rawToken, expiresAt } = await createSession(user.id);
+    res.cookie(SESSION_COOKIE, rawToken, {
+      httpOnly: true,
+      sameSite: IS_PROD ? 'none' : 'lax',
+      secure: IS_PROD,
+      partitioned: IS_PROD,
+      expires: new Date(expiresAt),
+    });
+    return res.json({ token: rawToken, user: toPublicUser(user) });
+  } catch (err) {
+    console.error('[auth/login] error:', (err as Error).message);
+    return res.status(500).json({ error: 'Unable to sign in right now.' });
   }
-  const ok = await bcrypt.compare(parsed.data.password, user.passwordHash);
-  if (!ok) {
-    return res.status(401).json({ error: 'Invalid email or password.' });
-  }
-  const { rawToken, expiresAt } = createSession(user.id);
-  res.cookie(SESSION_COOKIE, rawToken, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: IS_PROD,
-    expires: new Date(expiresAt),
-  });
-  return res.json({ token: rawToken, user: toPublicUser(user) });
 });
 
-app.post('/api/auth/logout', (req, res) => {
-  const raw = extractRequestToken(req);
-  if (raw) {
-    sessionsByHash.delete(hashToken(raw));
+app.post('/api/auth/logout', async (req, res) => {
+  try {
+    const raw = extractRequestToken(req);
+    if (raw) {
+      const tokenHash = hashToken(raw);
+      if (isDatabaseReady()) {
+        await dbDeleteSession(tokenHash);
+      } else {
+        sessionsByHash.delete(tokenHash);
+      }
+    }
+  } catch (err) {
+    console.error('[auth/logout] error:', (err as Error).message);
   }
-  res.clearCookie(SESSION_COOKIE);
+  res.clearCookie(SESSION_COOKIE, {
+    httpOnly: true,
+    sameSite: IS_PROD ? 'none' : 'lax',
+    secure: IS_PROD,
+    partitioned: IS_PROD,
+  });
   res.json({ ok: true });
 });
 
-app.get('/api/auth/me', (req, res) => {
-  const user = getUserFromToken(extractRequestToken(req));
-  if (!user) return res.json({ user: null });
-  return res.json({ user: toPublicUser(user) });
+app.get('/api/auth/me', async (req, res) => {
+  try {
+    const user = await getUserFromToken(extractRequestToken(req));
+    if (!user) return res.json({ user: null });
+    return res.json({ user: toPublicUser(user) });
+  } catch (err) {
+    console.error('[auth/me] error:', (err as Error).message);
+    return res.status(500).json({ error: 'Unable to verify session.' });
+  }
 });
 
-app.patch('/api/auth/profile', (req, res) => {
-  const user = getUserFromToken(extractRequestToken(req));
-  if (!user) return res.status(401).json({ error: 'Not signed in.' });
-  const parsed = ProfilePatchSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid profile details.' });
-  }
-  if (parsed.data.displayName) user.displayName = sanitizeText(parsed.data.displayName);
-  if (parsed.data.avatarColor) user.avatarColor = parsed.data.avatarColor;
-
-  // Reflect update inside active room
-  const roomCode = userRoomMap.get(user.id);
-  if (roomCode) {
-    const room = rooms.get(roomCode);
-    const p = room?.players.find((pl) => pl.userId === user.id);
-    if (p && room) {
-      p.displayName = user.displayName;
-      p.avatarColor = user.avatarColor;
-      emitRoomViews(room);
+app.get('/api/matches', async (req, res) => {
+  try {
+    const user = await getUserFromToken(extractRequestToken(req));
+    if (!user) return res.status(401).json({ error: 'Not signed in.' });
+    if (isDatabaseReady()) {
+      const matches = await dbGetMatchesForUser(user.id, 20);
+      return res.json({ matches });
     }
+    const matches = matchHistoryMemory
+      .filter((m) => m.userId === user.id)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 20);
+    return res.json({ matches });
+  } catch (err) {
+    console.error('[matches] error:', (err as Error).message);
+    return res.status(500).json({ error: 'Unable to load match history.' });
   }
-  return res.json({ user: toPublicUser(user) });
 });
 
-app.post('/api/auth/verify', (req, res) => {
-  const token = typeof req.body?.token === 'string' ? req.body.token : '';
-  const rec = emailTokensByHash.get(hashToken(token));
-  if (!rec || rec.purpose !== 'verify' || rec.usedAt || rec.expiresAt < Date.now()) {
-    return res.status(400).json({ error: 'Verification link is invalid or expired.' });
+app.patch('/api/auth/profile', async (req, res) => {
+  try {
+    const user = await getUserFromToken(extractRequestToken(req));
+    if (!user) return res.status(401).json({ error: 'Not signed in.' });
+    const parsed = ProfilePatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid profile details.' });
+    }
+    const nextName = parsed.data.displayName ? sanitizeText(parsed.data.displayName) : undefined;
+    const nextColor = parsed.data.avatarColor;
+    let updated: UserRecord | null = user;
+    if (isDatabaseReady()) {
+      updated = await dbUpdateUserProfile(user.id, { displayName: nextName, avatarColor: nextColor });
+    } else {
+      if (nextName) user.displayName = nextName;
+      if (nextColor) user.avatarColor = nextColor;
+    }
+    if (!updated) return res.status(404).json({ error: 'Account not found.' });
+
+    const roomCode = userRoomMap.get(updated.id);
+    if (roomCode) {
+      const room = rooms.get(roomCode);
+      const p = room?.players.find((pl) => pl.userId === updated.id);
+      if (p && room) {
+        p.displayName = updated.displayName;
+        p.avatarColor = updated.avatarColor;
+        emitRoomViews(room);
+      }
+    }
+    return res.json({ user: toPublicUser(updated) });
+  } catch (err) {
+    console.error('[auth/profile] error:', (err as Error).message);
+    return res.status(500).json({ error: 'Unable to update profile.' });
   }
-  rec.usedAt = Date.now();
-  const user = usersById.get(rec.userId);
-  if (user) user.verifiedAt = Date.now();
-  return res.json({ ok: true });
 });
 
-app.post('/api/auth/forgot', (req, res) => {
+app.post('/api/auth/verify', async (req, res) => {
+  try {
+    const token = typeof req.body?.token === 'string' ? req.body.token : '';
+    const tokenHash = hashToken(token);
+    if (isDatabaseReady()) {
+      const userId = await dbConsumeEmailToken(tokenHash, 'verify');
+      if (!userId) return res.status(400).json({ error: 'Verification link is invalid or expired.' });
+      await dbMarkUserVerified(userId, Date.now());
+      return res.json({ ok: true });
+    }
+    const rec = emailTokensByHash.get(tokenHash);
+    if (!rec || rec.purpose !== 'verify' || rec.usedAt || rec.expiresAt < Date.now()) {
+      return res.status(400).json({ error: 'Verification link is invalid or expired.' });
+    }
+    rec.usedAt = Date.now();
+    const user = usersById.get(rec.userId);
+    if (user) user.verifiedAt = Date.now();
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error('[auth/verify] error:', (err as Error).message);
+    return res.status(500).json({ error: 'Unable to verify email token.' });
+  }
+});
+
+app.post('/api/auth/forgot', async (req, res) => {
   const parsed = ForgotSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid email address.' });
-  const userId = usersByEmail.get(parsed.data.email.toLowerCase());
-  const emailConfigured = Boolean(process.env.RESEND_API_KEY);
-  const token = userId ? createEmailToken(userId, 'reset') : undefined;
-  return res.json({
-    ok: true,
-    devResetToken: !emailConfigured ? token : undefined,
-  });
+  try {
+    const user = await getUserByEmail(parsed.data.email);
+    const emailConfigured = Boolean(process.env.RESEND_API_KEY);
+    const token = user ? await createEmailToken(user.id, 'reset') : undefined;
+    return res.json({
+      ok: true,
+      devResetToken: !emailConfigured ? token : undefined,
+    });
+  } catch (err) {
+    console.error('[auth/forgot] error:', (err as Error).message);
+    return res.status(500).json({ error: 'Unable to process password reset request.' });
+  }
 });
 
 app.post('/api/auth/reset', async (req, res) => {
   const parsed = ResetSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid reset request.' });
-  const rec = emailTokensByHash.get(hashToken(parsed.data.token));
-  if (!rec || rec.purpose !== 'reset' || rec.usedAt || rec.expiresAt < Date.now()) {
-    return res.status(400).json({ error: 'Reset token is invalid or expired.' });
+  try {
+    const tokenHash = hashToken(parsed.data.token);
+    const passwordHash = await bcrypt.hash(parsed.data.newPassword, 10);
+    if (isDatabaseReady()) {
+      const userId = await dbConsumeEmailToken(tokenHash, 'reset');
+      if (!userId) return res.status(400).json({ error: 'Reset token is invalid or expired.' });
+      await dbUpdateUserPassword(userId, passwordHash);
+      await dbDeleteSessionsForUser(userId);
+      return res.json({ ok: true });
+    }
+    const rec = emailTokensByHash.get(tokenHash);
+    if (!rec || rec.purpose !== 'reset' || rec.usedAt || rec.expiresAt < Date.now()) {
+      return res.status(400).json({ error: 'Reset token is invalid or expired.' });
+    }
+    const user = usersById.get(rec.userId);
+    if (!user) return res.status(404).json({ error: 'Account not found.' });
+    user.passwordHash = passwordHash;
+    rec.usedAt = Date.now();
+    for (const [k, s] of sessionsByHash.entries()) {
+      if (s.userId === rec.userId) sessionsByHash.delete(k);
+    }
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error('[auth/reset] error:', (err as Error).message);
+    return res.status(500).json({ error: 'Unable to reset password.' });
   }
-  const user = usersById.get(rec.userId);
-  if (!user) return res.status(404).json({ error: 'Account not found.' });
-  user.passwordHash = await bcrypt.hash(parsed.data.newPassword, 10);
-  rec.usedAt = Date.now();
-  return res.json({ ok: true });
 });
 
-app.post('/api/voice/token', (req, res) => {
-  const user = getUserFromToken(extractRequestToken(req));
-  if (!user) return res.status(401).json({ error: 'Not signed in.' });
-  if (!isLiveKitConfigured()) {
-    return res.status(501).json({
-      error: 'VOICE_NOT_CONFIGURED',
-      message: 'LiveKit credentials (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET) are not set on the server.',
-    });
+app.post('/api/voice/token', async (req, res) => {
+  try {
+    const user = await getUserFromToken(extractRequestToken(req));
+    if (!user) return res.status(401).json({ error: 'Not signed in.' });
+    if (!user.verifiedAt) {
+      return res.status(403).json({
+        error: 'EMAIL_NOT_VERIFIED',
+        message: 'Verify your account before joining voice chat.',
+      });
+    }
+    if (!isLiveKitConfigured()) {
+      return res.status(501).json({
+        error: 'VOICE_NOT_CONFIGURED',
+        message: 'LiveKit credentials (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET) are not set on the server.',
+      });
+    }
+    const roomCode = userRoomMap.get(user.id);
+    if (!roomCode || !rooms.has(roomCode)) {
+      return res.status(403).json({
+        error: 'NOT_IN_ROOM',
+        message: 'Join a game room before requesting a voice channel token.',
+      });
+    }
+    const requestedRoom = typeof req.body?.roomCode === 'string' ? req.body.roomCode.trim().toUpperCase() : '';
+    if (requestedRoom && requestedRoom !== roomCode) {
+      return res.status(403).json({
+        error: 'ROOM_MISMATCH',
+        message: 'You are not authorized to join another room\'s voice channel.',
+      });
+    }
+    const payload = await issueLiveKitToken(user, roomCode);
+    return res.json(payload);
+  } catch (err) {
+    console.error('[voice/token] error:', (err as Error).message);
+    return res.status(500).json({ error: 'Unable to issue voice token right now.' });
   }
-  return res.status(501).json({
-    error: 'VOICE_SDK_NOT_INSTALLED',
-    message: 'Install livekit-server-sdk and configure LIVEKIT_* environment variables to issue WebRTC tokens.',
-  });
 });
 
 const server = http.createServer(app);
@@ -439,17 +667,66 @@ function recordStatsIfResults(room: MatchState): void {
   statsRecordedForRound.add(roundKey);
 
   const winnersTeam = room.results.winner;
-  for (const player of room.players) {
-    const u = usersById.get(player.userId);
-    if (!u || !player.role) continue;
-    u.stats.played += 1;
-    const won =
-      (winnersTeam === 'corrupted' && player.role === 'corrupted') ||
-      (winnersTeam === 'investigators' && player.role !== 'corrupted');
-    if (won) {
-      u.stats.wins += 1;
-      u.stats.winsByRole[player.role] += 1;
+  const createdAt = Date.now();
+  const participants = room.players
+    .filter((player) => Boolean(player.role))
+    .map((player) => {
+      const role = player.role!;
+      const won =
+        (winnersTeam === 'corrupted' && role === 'corrupted') ||
+        (winnersTeam === 'investigators' && role !== 'corrupted');
+      const reveal = room.results?.playerReveals.find((r) => r.userId === player.userId);
+      return {
+        userId: player.userId,
+        displayName: player.displayName,
+        avatarColor: player.avatarColor,
+        role,
+        won,
+        bonus: reveal?.bonus ?? 0,
+      };
+    });
+
+  if (isDatabaseReady()) {
+    void dbRecordMatchResult({
+      id: roundKey,
+      roomCode: room.roomCode,
+      scenarioSlug: room.scenarioSlug ?? room.settings.scenarioSlug,
+      round: room.round,
+      winner: winnersTeam,
+      teamScore: room.results.teamScore,
+      requiredScore: room.results.requiredScore,
+      players: participants,
+      createdAt,
+    }).catch((err) => {
+      console.error('[db] Failed to record match result:', (err as Error).message);
+    });
+    return;
+  }
+
+  for (const p of participants) {
+    const u = usersById.get(p.userId);
+    if (u) {
+      u.stats.played += 1;
+      if (p.won) {
+        u.stats.wins += 1;
+        u.stats.winsByRole[p.role] += 1;
+      }
     }
+    matchHistoryMemory.push({
+      id: roundKey,
+      userId: p.userId,
+      roomCode: room.roomCode,
+      scenarioSlug: room.scenarioSlug ?? room.settings.scenarioSlug,
+      round: room.round,
+      winner: winnersTeam,
+      teamScore: room.results.teamScore,
+      requiredScore: room.results.requiredScore,
+      role: p.role,
+      won: p.won,
+      bonus: p.bonus,
+      playerCount: participants.length,
+      createdAt,
+    });
   }
 }
 
@@ -471,6 +748,7 @@ function leaveRoomInternal(userId: string): void {
   if (!code) return;
   const room = rooms.get(code);
   userRoomMap.delete(userId);
+  removeParticipantFromLiveKit(code, userId);
   if (!room) return;
 
   if (room.phase === 'lobby') {
@@ -525,21 +803,27 @@ function parseCookies(header: string | undefined): Record<string, string> {
   return out;
 }
 
-io.use((socket, next) => {
-  const authToken = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : null;
-  const cookies = parseCookies(socket.handshake.headers.cookie);
-  const user = getUserFromToken(authToken ?? cookies[SESSION_COOKIE]);
-  if (!user) {
+io.use(async (socket, next) => {
+  try {
+    const authToken = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : null;
+    const cookies = parseCookies(socket.handshake.headers.cookie);
+    const user = await getUserFromToken(authToken ?? cookies[SESSION_COOKIE]);
+    if (!user) {
+      return next(new Error('UNAUTHORIZED'));
+    }
+    socket.data.userId = user.id;
+    socket.data.user = user;
+    return next();
+  } catch (err) {
+    console.error('[socket/auth] error:', (err as Error).message);
     return next(new Error('UNAUTHORIZED'));
   }
-  socket.data.userId = user.id;
-  return next();
 });
 
 io.on('connection', (socket: Socket) => {
   const userId = socket.data.userId as string;
-  const user = usersById.get(userId);
-  if (!user) {
+  const initialUser = socket.data.user as UserRecord | undefined;
+  if (!initialUser) {
     socket.disconnect(true);
     return;
   }
@@ -605,9 +889,9 @@ io.on('connection', (socket: Socket) => {
     }
   }
 
-  handle('room:create', RoomCreatePayload, ({ settings }) => {
+  handle('room:create', RoomCreatePayload, async ({ settings }) => {
     leaveRoomInternal(userId);
-    const currentUser = usersById.get(userId);
+    const currentUser = await getUserById(userId);
     if (!currentUser) return { ok: false, error: 'UNAUTHORIZED' };
     if (!currentUser.verifiedAt) return { ok: false, error: 'EMAIL_NOT_VERIFIED' };
     const code = makeRoomCode();
@@ -624,8 +908,8 @@ io.on('connection', (socket: Socket) => {
     return { ok: true, data: { code } };
   });
 
-  handle('room:join', RoomJoinPayload, ({ code }) => {
-    const currentUser = usersById.get(userId);
+  handle('room:join', RoomJoinPayload, async ({ code }) => {
+    const currentUser = await getUserById(userId);
     if (!currentUser) return { ok: false, error: 'UNAUTHORIZED' };
     if (!currentUser.verifiedAt) return { ok: false, error: 'EMAIL_NOT_VERIFIED' };
     const upper = code.toUpperCase();
@@ -709,6 +993,7 @@ io.on('connection', (socket: Socket) => {
       p.seatIndex = idx;
     });
     userRoomMap.delete(targetUserId);
+    removeParticipantFromLiveKit(room.roomCode, targetUserId);
     const targetSids = userSockets.get(targetUserId);
     if (targetSids) {
       for (const sid of targetSids) {
@@ -811,17 +1096,27 @@ io.on('connection', (socket: Socket) => {
     dispatchAction(() => ({ type: 'RECON_ACCUSE', actorId: userId, targetIds }))
   );
 
-  handle('voice:token_request', SocketAckBase, () => {
+  handle('voice:token_request', SocketAckBase, async () => {
     if (!isLiveKitConfigured()) {
       return {
         ok: false,
         error: 'VOICE_NOT_CONFIGURED',
       };
     }
-    return {
-      ok: false,
-      error: 'VOICE_SDK_NOT_INSTALLED',
-    };
+    const currentUser = await getUserById(userId);
+    if (!currentUser) return { ok: false, error: 'UNAUTHORIZED' };
+    if (!currentUser.verifiedAt) return { ok: false, error: 'EMAIL_NOT_VERIFIED' };
+    const roomCode = userRoomMap.get(userId);
+    if (!roomCode || !rooms.has(roomCode)) {
+      return { ok: false, error: 'NOT_IN_ROOM' };
+    }
+    try {
+      const data = await issueLiveKitToken(currentUser, roomCode);
+      return { ok: true, data };
+    } catch (err) {
+      console.error('[socket/voice] error:', (err as Error).message);
+      return { ok: false, error: 'VOICE_TOKEN_FAILED' };
+    }
   });
 
   socket.on('disconnect', () => {
@@ -885,6 +1180,18 @@ setInterval(() => {
 }, 1000);
 
 async function startServer() {
+  if (isDatabaseEnabled()) {
+    try {
+      await initDatabase();
+      console.log('[db] Neon PostgreSQL connected and schema ready.');
+    } catch (err) {
+      console.error('[db] Failed to initialize Neon PostgreSQL:', (err as Error).message);
+      console.error('[db] Falling back to in-memory storage until database is reachable.');
+    }
+  } else {
+    console.log('[db] DATABASE_URL not set; running with in-memory storage.');
+  }
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -906,6 +1213,12 @@ async function startServer() {
     console.log(`MEMORY LEAK server listening on http://0.0.0.0:${PORT}`);
   });
 }
+
+const handleShutdown = () => {
+  void closeDatabase().finally(() => process.exit(0));
+};
+process.on('SIGINT', handleShutdown);
+process.on('SIGTERM', handleShutdown);
 
 startServer().catch((err) => {
   console.error('Failed to start server:', err);

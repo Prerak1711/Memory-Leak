@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/lib/store';
 import { Countdown } from './Countdown';
+import { PlayerVoiceIndicator, VoiceBar, VoicePanel } from './VoiceControls';
 import {
   RECONSTRUCTION_SLOTS,
   SLOT_LABELS,
@@ -59,8 +60,8 @@ export const MatchHUD: React.FC = () => {
     nextRound,
     returnToLobby,
     leaveRoom,
-    requestVoiceToken,
-    voiceStatus,
+    voiceParticipants,
+    voiceConnectionState,
   } = useAppStore();
 
   const [tab, setTab] = useState<DockTab>('evidence');
@@ -181,7 +182,8 @@ export const MatchHUD: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <VoiceBar />
           {isHost && phase !== 'results' && (
             <button
               onClick={() => advancePhase()}
@@ -593,14 +595,28 @@ export const MatchHUD: React.FC = () => {
                   >
                     <Icon className="h-3.5 w-3.5" />
                     {label}
+                    {key === 'voice' && voiceConnectionState === 'connected' && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                    )}
                   </button>
                 ))}
               </div>
-              {gameView.distortion && phase !== 'results' && (
-                <span className="text-xs text-red-400">
-                  Active Distortion: {gameView.distortion.title}
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-3">
+                {gameView.players
+                  .filter((p) => voiceParticipants[p.userId]?.speaking)
+                  .slice(0, 2)
+                  .map((p) => (
+                    <span key={p.userId} className="inline-flex items-center gap-1.5 text-[11px] text-cyan-200">
+                      <PlayerVoiceIndicator participant={voiceParticipants[p.userId]} compact />
+                      {p.displayName}
+                    </span>
+                  ))}
+                {gameView.distortion && phase !== 'results' && (
+                  <span className="text-xs text-red-400">
+                    Active Distortion: {gameView.distortion.title}
+                  </span>
+                )}
+              </div>
             </div>
 
             {tab === 'evidence' && (
@@ -823,19 +839,7 @@ export const MatchHUD: React.FC = () => {
               </div>
             )}
 
-            {tab === 'voice' && (
-              <div className="flex flex-wrap items-center justify-between gap-3 py-2 text-xs">
-                <p className="text-slate-300">
-                  {voiceStatus ?? 'LiveKit WebRTC voice channel requires server credentials to issue room tokens.'}
-                </p>
-                <button
-                  onClick={() => requestVoiceToken()}
-                  className="rounded border border-slate-700 px-3 py-1.5 text-xs font-medium text-cyan-300 hover:border-cyan-400"
-                >
-                  Check Voice Connection
-                </button>
-              </div>
-            )}
+            {tab === 'voice' && <VoicePanel />}
           </div>
         )}
       </div>

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Copy, Check, ArrowLeft, Settings2, UserX, Send } from 'lucide-react';
 import { useAppStore } from '@/lib/store';
 import type { DistributionMode, MatchLength, RoomVisibility } from '@/shared/types';
+import { PlayerVoiceIndicator, VoiceBar } from './VoiceControls';
 
 export const LobbyView: React.FC = () => {
   const {
@@ -14,6 +15,8 @@ export const LobbyView: React.FC = () => {
     startMatch,
     sendChat,
     pushToast,
+    voiceParticipants,
+    voiceError,
   } = useAppStore();
 
   const [copied, setCopied] = useState(false);
@@ -69,17 +72,20 @@ export const LobbyView: React.FC = () => {
           </div>
         </div>
 
-        <button
-          onClick={copyCode}
-          className="inline-flex items-center gap-2.5 rounded-md border border-cyan-500/40 px-4 py-2 transition-colors hover:border-cyan-400"
-          style={{ backgroundColor: 'rgba(9, 14, 24, 0.9)' }}
-        >
-          <span className="text-xs text-slate-400">Room Code</span>
-          <span className="font-mono-tab text-base font-semibold tracking-widest text-cyan-300">
-            {gameView.roomCode}
-          </span>
-          {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4 text-slate-400" />}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <VoiceBar />
+          <button
+            onClick={copyCode}
+            className="inline-flex items-center gap-2.5 rounded-md border border-cyan-500/40 px-4 py-2 transition-colors hover:border-cyan-400"
+            style={{ backgroundColor: 'rgba(9, 14, 24, 0.9)' }}
+          >
+            <span className="text-xs text-slate-400">Room Code</span>
+            <span className="font-mono-tab text-base font-semibold tracking-widest text-cyan-300">
+              {gameView.roomCode}
+            </span>
+            {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4 text-slate-400" />}
+          </button>
+        </div>
       </div>
 
       {/* Bottom Dock (keeps center 3D avatars 100% unobstructed) */}
@@ -160,38 +166,49 @@ export const LobbyView: React.FC = () => {
             </div>
           ) : (
             <div className="max-h-36 space-y-1.5 overflow-y-auto archive-scroll pr-1">
-              {gameView.players.map((p) => (
-                <div
-                  key={p.userId}
-                  className="flex items-center justify-between border-b border-slate-800/70 py-1.5 text-sm last:border-b-0"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span
-                      className="h-2.5 w-2.5 rounded-full"
-                      style={{ backgroundColor: p.avatarColor }}
-                      aria-hidden="true"
-                    />
-                    <span className="font-medium text-slate-100">{p.displayName}</span>
-                    {p.isHost && <span className="text-xs text-amber-400">Host</span>}
+              {gameView.players.map((p) => {
+                const vp = voiceParticipants[p.userId];
+                return (
+                  <div
+                    key={p.userId}
+                    className={`flex items-center justify-between border-b border-slate-800/70 py-1.5 text-sm last:border-b-0 ${
+                      vp?.speaking ? 'bg-cyan-500/5' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span
+                        className={`h-2.5 w-2.5 rounded-full ${vp?.speaking ? 'ring-2 ring-cyan-300/70' : ''}`}
+                        style={{ backgroundColor: p.avatarColor }}
+                        aria-hidden="true"
+                      />
+                      <span className="font-medium text-slate-100">{p.displayName}</span>
+                      {p.isHost && <span className="text-xs text-amber-400">Host</span>}
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <PlayerVoiceIndicator participant={vp} compact />
+                      <span className={`text-xs ${p.ready ? 'text-emerald-400' : 'text-slate-500'}`}>
+                        {p.ready ? 'Ready' : 'Waiting'}
+                      </span>
+                      {isHost && p.userId !== gameView.me.userId && (
+                        <button
+                          onClick={() => kickPlayer(p.userId)}
+                          className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-red-400"
+                          title={`Remove ${p.displayName}`}
+                          aria-label={`Remove ${p.displayName}`}
+                        >
+                          <UserX className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className={`text-xs ${p.ready ? 'text-emerald-400' : 'text-slate-500'}`}>
-                      {p.ready ? 'Ready' : 'Waiting'}
-                    </span>
-                    {isHost && p.userId !== gameView.me.userId && (
-                      <button
-                        onClick={() => kickPlayer(p.userId)}
-                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-red-400"
-                        title={`Remove ${p.displayName}`}
-                        aria-label={`Remove ${p.displayName}`}
-                      >
-                        <UserX className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
+          )}
+          {voiceError && (
+            <p className="mt-2 rounded border border-red-500/35 bg-red-950/35 px-2.5 py-1.5 text-[11px] text-red-200">
+              {voiceError}
+            </p>
           )}
 
           <div className="mt-3 flex gap-2">

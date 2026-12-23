@@ -9,6 +9,13 @@ import type {
   UserProfile,
 } from '@/shared/types';
 import { audioManager, loadAudioSettings, type AudioSettings } from './audio';
+import {
+  archiveVoiceManager,
+  type VoiceConnectionStatus,
+  type VoiceJoinPayload,
+  type VoiceMicState,
+  type VoiceParticipantState,
+} from './voice';
 
 export type QualityLevel = 'low' | 'medium' | 'high';
 export type ModalKind = 'none' | 'auth' | 'join' | 'create' | 'how-to-play' | 'profile' | 'settings';
@@ -73,6 +80,13 @@ interface AppStore {
   hudCollapsed: boolean;
   toasts: ToastItem[];
   voiceStatus: string | null;
+  voiceConnectionState: VoiceConnectionStatus;
+  voiceRoomName: string | null;
+  voiceMicState: VoiceMicState;
+  voiceError: string | null;
+  voiceAudioBlocked: boolean;
+  voiceCanPublishMic: boolean;
+  voiceParticipants: Record<string, VoiceParticipantState>;
 
   pushToast: (text: string, tone?: ToastItem['tone']) => void;
   dismissToast: (id: string) => void;
@@ -114,9 +128,33 @@ interface AppStore {
   confirmBoard: (confirmed: boolean) => Promise<void>;
   accusePlayers: (targetIds: string[]) => Promise<void>;
   requestVoiceToken: () => Promise<void>;
+  joinVoice: (enableMic?: boolean) => Promise<boolean>;
+  leaveVoice: () => Promise<void>;
+  toggleVoiceMute: () => Promise<void>;
+  unlockVoiceAudio: () => Promise<void>;
 }
 
 const initialVisual = loadVisualPrefs();
+const initialAudio = loadAudioSettings();
+archiveVoiceManager.setOutputVolume(initialAudio.master * initialAudio.voice);
+
+function formatVoiceStatusLabel(
+  state: VoiceConnectionStatus,
+  mic: VoiceMicState,
+  error: string | null
+): string | null {
+  if (error) return error;
+  if (state === 'connecting') return 'Connecting to voice room…';
+  if (state === 'reconnecting') return 'Reconnecting voice channel…';
+  if (state === 'connected') {
+    if (mic === 'enabled') return 'Voice live · Microphone on';
+    if (mic === 'prompting') return 'Requesting microphone permission…';
+    if (mic === 'denied') return 'Connected (listen only · mic denied)';
+    if (mic === 'unavailable') return 'Connected (listen only · no mic)';
+    return 'Voice live · Microphone muted';
+  }
+  return null;
+}
 
 export const useAppStore = create<AppStore>((set, get) => ({
   token: typeof window !== 'undefined' ? sessionStorage.getItem(TOKEN_KEY) : null,
@@ -130,12 +168,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
   publicRooms: [],
   activeModal: 'none',
   selectedFragmentId: null,
-  audioSettings: loadAudioSettings(),
+  audioSettings: initialAudio,
   quality: initialVisual.quality,
   reducedMotion: initialVisual.reducedMotion,
   hudCollapsed: false,
   toasts: [],
   voiceStatus: null,
+  voiceConnectionState: 'disconnected',
+  voiceRoomName: null,
+  voiceMicState: 'off',
+  voiceError: null,
+  voiceAudioBlocked: false,
+  voiceCanPublishMic: true,
+  voiceParticipants: {},
 
   pushToast: (text, tone = 'info') => {
     const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -171,6 +216,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   updateAudio: (next) => {
     const updated = audioManager.updateSettings(next);
+    archiveVoiceManager.setOutputVolume(updated.master * updated.voice);
     set({ audioSettings: updated });
   },
 
@@ -262,6 +308,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   logout: async () => {
+    await get().leaveVoice();
     const token = get().token;
     await fetch('/api/auth/logout', {
       method: 'POST',
@@ -311,10 +358,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
       set({ connected: true });
       socket.emit('game:resync', { requestId: nextReqId() }, (res: AckResponse<GameView | null>) => {
         if (res?.ok && res.data) {
+          archiveVoiceManager.syncRoomCode(res.data.roomCode);
           set({
             gameView: res.data,
             serverClockOffsetMs: res.data.serverNow - Date.now(),
           });
+        } else if (res?.ok && res.data === null) {
+          archiveVoiceManager.syncRoomCode(null);
         }
       });
     });
@@ -340,6 +390,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if (prev && prev.players.length < view.players.length) {
         audioManager.playJoin();
       }
+      archiveVoiceManager.syncRoomCode(view.roomCode);
       set({
         gameView: view,
         serverClockOffsetMs: view.serverNow - Date.now(),
@@ -347,6 +398,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     });
 
     socket.on('room:kicked', () => {
+      void archiveVoiceManager.leave();
       set({ gameView: null, selectedFragmentId: null });
       get().pushToast('You were removed from the room by the host.', 'error');
     });
@@ -355,6 +407,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   disconnectSocket: () => {
+    void archiveVoiceManager.leave();
     const sock = get().socket;
     if (sock) sock.disconnect();
     set({ socket: null, connected: false });
@@ -378,6 +431,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       get().pushToast(res.error ?? 'Could not create room.', 'error');
       return false;
     }
+    archiveVoiceManager.syncRoomCode(res.data?.code ?? null);
     set({ activeModal: 'none', selectedFragmentId: null });
     get().pushToast(`Room ${res.data?.code ?? ''} created.`, 'success');
     return true;
@@ -389,12 +443,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
       get().pushToast(formatError(res.error), 'error');
       return false;
     }
+    archiveVoiceManager.syncRoomCode(res.data?.code ?? code.trim().toUpperCase());
     set({ activeModal: 'none', selectedFragmentId: null });
     get().pushToast(`Joined room ${res.data?.code ?? code.toUpperCase()}.`, 'success');
     return true;
   },
 
   leaveRoom: async () => {
+    await get().leaveVoice();
     await get().emitAck('room:leave');
     set({ gameView: null, selectedFragmentId: null });
   },
@@ -507,19 +563,88 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   requestVoiceToken: async () => {
-    const res = await get().emitAck('voice:token_request');
-    if (!res.ok) {
-      set({
-        voiceStatus:
-          res.error === 'VOICE_NOT_CONFIGURED'
-            ? 'Voice requires LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET on the server.'
-            : formatError(res.error),
-      });
-    } else {
-      set({ voiceStatus: 'Connected to voice room.' });
+    await get().joinVoice(true);
+  },
+
+  joinVoice: async (enableMic = true) => {
+    const gameView = get().gameView;
+    const user = get().user;
+    if (!user || !gameView) {
+      get().pushToast('Join a game room before connecting to voice chat.', 'error');
+      return false;
     }
+    set({ voiceConnectionState: 'connecting', voiceError: null, voiceStatus: 'Requesting voice channel access…' });
+    const res = await get().emitAck<VoiceJoinPayload>('voice:token_request');
+    if (!res.ok || !res.data?.url || !res.data?.token || !res.data?.roomName) {
+      const msg =
+        res.error === 'VOICE_NOT_CONFIGURED'
+          ? 'Voice chat is not configured on the server.'
+          : res.error === 'NOT_IN_ROOM'
+            ? 'Join a game room before connecting to voice chat.'
+            : res.error === 'EMAIL_NOT_VERIFIED'
+              ? 'Verify your account before joining voice chat.'
+              : formatError(res.error);
+      set({ voiceConnectionState: 'error', voiceError: msg, voiceStatus: msg });
+      get().pushToast(msg, 'error');
+      return false;
+    }
+
+    const expectedRoomName = `ml-room-${gameView.roomCode}`;
+    if (res.data.roomName !== expectedRoomName) {
+      const msg = 'Voice room authorization mismatch. Rejoin the room and try again.';
+      set({ voiceConnectionState: 'error', voiceError: msg, voiceStatus: msg });
+      get().pushToast(msg, 'error');
+      return false;
+    }
+
+    const currentSettings = get().audioSettings;
+    archiveVoiceManager.setOutputVolume(currentSettings.master * currentSettings.voice);
+    const ok = await archiveVoiceManager.join(
+      {
+        url: res.data.url,
+        token: res.data.token,
+        roomName: res.data.roomName,
+        roomCode: gameView.roomCode,
+        identity: res.data.identity,
+      },
+      enableMic
+    );
+    if (ok) {
+      get().pushToast('Voice channel connected.', 'success');
+    }
+    return ok;
+  },
+
+  leaveVoice: async () => {
+    await archiveVoiceManager.leave();
+  },
+
+  toggleVoiceMute: async () => {
+    const connState = get().voiceConnectionState;
+    if (connState === 'disconnected' || connState === 'error') {
+      await get().joinVoice(true);
+      return;
+    }
+    await archiveVoiceManager.toggleMute();
+  },
+
+  unlockVoiceAudio: async () => {
+    await archiveVoiceManager.unlockAudio();
   },
 }));
+
+archiveVoiceManager.subscribe((snap) => {
+  useAppStore.setState({
+    voiceConnectionState: snap.connectionState,
+    voiceRoomName: snap.roomName,
+    voiceMicState: snap.micState,
+    voiceError: snap.error,
+    voiceAudioBlocked: snap.audioBlocked,
+    voiceCanPublishMic: snap.canPublishMic,
+    voiceParticipants: snap.participants,
+    voiceStatus: formatVoiceStatusLabel(snap.connectionState, snap.micState, snap.error),
+  });
+});
 
 function formatError(code?: string): string {
   switch (code) {
