@@ -22,6 +22,21 @@ export type ModalKind = 'none' | 'auth' | 'join' | 'create' | 'how-to-play' | 'p
 
 const TOKEN_KEY = 'ml_session_token';
 const PREFS_KEY = 'ml_visual_prefs';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
+
+function apiUrl(path: string): string {
+  return API_BASE ? `${API_BASE}${path}` : path;
+}
+
+async function readJsonSafe<T>(res: Response): Promise<T | null> {
+  const ct = res.headers.get('content-type') ?? '';
+  if (!ct.toLowerCase().includes('application/json')) return null;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
 
 function loadVisualPrefs(): { quality: QualityLevel; reducedMotion: boolean } {
   const prefersReduced =
@@ -222,10 +237,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   bootstrap: async () => {
     try {
-      const scenRes = await fetch('/api/scenarios');
+      const scenRes = await fetch(apiUrl('/api/scenarios'), { credentials: 'include' });
       if (scenRes.ok) {
-        const scenarios = (await scenRes.json()) as ScenarioSummary[];
-        set({ scenarios });
+        const scenarios = await readJsonSafe<ScenarioSummary[]>(scenRes);
+        if (scenarios) set({ scenarios });
       }
     } catch {
       // ignore
@@ -234,10 +249,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const token = get().token;
     const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     try {
-      const meRes = await fetch('/api/auth/me', { headers, credentials: 'include' });
+      const meRes = await fetch(apiUrl('/api/auth/me'), { headers, credentials: 'include' });
       if (meRes.ok) {
-        const data = (await meRes.json()) as { user: UserProfile | null };
-        if (data.user) {
+        const data = await readJsonSafe<{ user: UserProfile | null }>(meRes);
+        if (data?.user) {
           set({ user: data.user, authLoading: false });
           if (token) get().connectSocket(token);
           else get().connectSocket('');
@@ -253,10 +268,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   fetchPublicRooms: async () => {
     try {
-      const res = await fetch('/api/rooms');
+      const res = await fetch(apiUrl('/api/rooms'), { credentials: 'include' });
       if (res.ok) {
-        const publicRooms = (await res.json()) as PublicRoomListing[];
-        set({ publicRooms });
+        const publicRooms = await readJsonSafe<PublicRoomListing[]>(res);
+        if (publicRooms) set({ publicRooms });
       }
     } catch {
       // ignore
@@ -265,14 +280,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   register: async (email, displayName, password) => {
     try {
-      const res = await fetch('/api/auth/register', {
+      const res = await fetch(apiUrl('/api/auth/register'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({ email, displayName, password }),
       });
-      const data = (await res.json()) as { token?: string; user?: UserProfile; error?: string };
-      if (!res.ok || !data.user || !data.token) return data.error ?? 'Registration failed.';
+      const data = await readJsonSafe<{ token?: string; user?: UserProfile; error?: string }>(res);
+      if (!res.ok) return data?.error ?? `Registration failed (HTTP ${res.status}).`;
+      if (!data?.user || !data.token) return 'Unexpected server response during registration.';
       sessionStorage.setItem(TOKEN_KEY, data.token);
       set({ token: data.token, user: data.user, activeModal: 'none' });
       get().connectSocket(data.token);
@@ -287,14 +303,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   login: async (email, password) => {
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({ email, password }),
       });
-      const data = (await res.json()) as { token?: string; user?: UserProfile; error?: string };
-      if (!res.ok || !data.user || !data.token) return data.error ?? 'Sign-in failed.';
+      const data = await readJsonSafe<{ token?: string; user?: UserProfile; error?: string }>(res);
+      if (!res.ok) return data?.error ?? `Sign-in failed (HTTP ${res.status}).`;
+      if (!data?.user || !data.token) return 'Unexpected server response during sign-in.';
       sessionStorage.setItem(TOKEN_KEY, data.token);
       set({ token: data.token, user: data.user, activeModal: 'none' });
       get().connectSocket(data.token);
@@ -310,7 +327,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   logout: async () => {
     await get().leaveVoice();
     const token = get().token;
-    await fetch('/api/auth/logout', {
+    await fetch(apiUrl('/api/auth/logout'), {
       method: 'POST',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       credentials: 'include',
@@ -324,7 +341,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   updateProfile: async (displayName, avatarColor) => {
     const token = get().token;
     try {
-      const res = await fetch('/api/auth/profile', {
+      const res = await fetch(apiUrl('/api/auth/profile'), {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -333,8 +350,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
         credentials: 'include',
         body: JSON.stringify({ displayName, avatarColor }),
       });
-      const data = (await res.json()) as { user?: UserProfile; error?: string };
-      if (!res.ok || !data.user) return data.error ?? 'Update failed.';
+      const data = await readJsonSafe<{ user?: UserProfile; error?: string }>(res);
+      if (!res.ok) return data?.error ?? `Update failed (HTTP ${res.status}).`;
+      if (!data?.user) return 'Unexpected server response while updating profile.';
       set({ user: data.user });
       get().pushToast('Profile updated.', 'success');
       return null;
@@ -348,11 +366,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (existing) {
       existing.disconnect();
     }
-    const socket = io({
+    const socketOpts = {
       auth: token ? { token } : undefined,
       withCredentials: true,
-      transports: ['websocket', 'polling'],
-    });
+      transports: ['websocket', 'polling'] as ('websocket' | 'polling')[],
+    };
+    const socket = API_BASE ? io(API_BASE, socketOpts) : io(socketOpts);
 
     socket.on('connect', () => {
       set({ connected: true });

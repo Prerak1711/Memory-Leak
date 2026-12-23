@@ -301,8 +301,68 @@ async function issueLiveKitToken(user: UserRecord, roomCode: string): Promise<{
 
 const app = express();
 app.set('trust proxy', 1);
+
+const ALLOWED_CORS_ORIGINS = new Set(
+  [
+    process.env.APP_ORIGIN?.trim(),
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+  ].filter(Boolean) as string[]
+);
+
+function isAllowedOrigin(origin: string): boolean {
+  if (ALLOWED_CORS_ORIGINS.has(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') return true;
+    if (parsed.hostname.endsWith('.run.app')) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function getSessionCookieOptions(req: express.Request, expiresAt?: number) {
+  const forwardedProto = req.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  const isSecure = IS_PROD || req.secure || forwardedProto === 'https';
+  return {
+    httpOnly: true,
+    sameSite: (isSecure ? 'none' : 'lax') as 'none' | 'lax',
+    secure: isSecure,
+    partitioned: isSecure,
+    ...(expiresAt ? { expires: new Date(expiresAt) } : {}),
+  };
+}
+
+app.use((req, res, next) => {
+  const origin = req.get('origin');
+  if (origin && isAllowedOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 app.use(express.json({ limit: '100kb' }));
 app.use(cookieParser());
+
+const FAVICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#06090f"/><polygon points="16,4 27,16 16,28 5,16" fill="none" stroke="#22d3ee" stroke-width="2.2"/><circle cx="16" cy="16" r="3.5" fill="#22d3ee"/></svg>';
+
+app.get('/favicon.ico', (_req, res) => {
+  res.setHeader('Content-Type', 'image/svg+xml');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.status(200).send(FAVICON_SVG);
+});
 
 const RegisterSchema = z.object({
   email: z.string().trim().email().max(120),
@@ -398,13 +458,7 @@ app.post('/api/auth/register', async (req, res) => {
 
     const verifyToken = await createEmailToken(id, 'verify');
     const { rawToken, expiresAt } = await createSession(id);
-    res.cookie(SESSION_COOKIE, rawToken, {
-      httpOnly: true,
-      sameSite: IS_PROD ? 'none' : 'lax',
-      secure: IS_PROD,
-      partitioned: IS_PROD,
-      expires: new Date(expiresAt),
-    });
+    res.cookie(SESSION_COOKIE, rawToken, getSessionCookieOptions(req, expiresAt));
 
     return res.status(201).json({
       token: rawToken,
@@ -437,13 +491,7 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
     const { rawToken, expiresAt } = await createSession(user.id);
-    res.cookie(SESSION_COOKIE, rawToken, {
-      httpOnly: true,
-      sameSite: IS_PROD ? 'none' : 'lax',
-      secure: IS_PROD,
-      partitioned: IS_PROD,
-      expires: new Date(expiresAt),
-    });
+    res.cookie(SESSION_COOKIE, rawToken, getSessionCookieOptions(req, expiresAt));
     return res.json({ token: rawToken, user: toPublicUser(user) });
   } catch (err) {
     console.error('[auth/login] error:', (err as Error).message);
@@ -465,12 +513,7 @@ app.post('/api/auth/logout', async (req, res) => {
   } catch (err) {
     console.error('[auth/logout] error:', (err as Error).message);
   }
-  res.clearCookie(SESSION_COOKIE, {
-    httpOnly: true,
-    sameSite: IS_PROD ? 'none' : 'lax',
-    secure: IS_PROD,
-    partitioned: IS_PROD,
-  });
+  res.clearCookie(SESSION_COOKIE, getSessionCookieOptions(req));
   res.json({ ok: true });
 });
 
@@ -1192,6 +1235,11 @@ async function startServer() {
     console.log('[db] DATABASE_URL not set; running with in-memory storage.');
   }
 
+  // Return JSON 404 for unknown /api routes instead of falling through to SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1200,12 +1248,18 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(import.meta.dirname, 'dist');
-    if (fs.existsSync(distDir)) {
+    const candidateDirs = [
+      path.resolve(import.meta.dirname, 'dist'),
+      path.resolve(import.meta.dirname, '..', 'dist'),
+    ];
+    const distDir = candidateDirs.find((dir) => fs.existsSync(path.join(dir, 'index.html')));
+    if (distDir) {
       app.use(express.static(distDir));
       app.get('/{*splat}', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));
       });
+    } else {
+      console.warn('[server] Built frontend directory (dist/index.html) not found.');
     }
   }
 
