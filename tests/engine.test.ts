@@ -163,3 +163,37 @@ describe('Full match scoring & accusation tie rule', () => {
     expect(s.results?.winner).toBe('corrupted');
   });
 });
+
+describe('Forensic media metadata & distortion redaction', () => {
+  it('hydrates structured media metadata and characters for all 3 scenarios without leaking truth', () => {
+    for (const slug of ['memory-zero', 'the-missing-hour', 'room-404']) {
+      const scen = getScenarioBySlug(slug);
+      expect(scen.characters?.length ?? 0).toBeGreaterThanOrEqual(3);
+      for (const f of scen.fragments) {
+        expect(f.media?.mediaType, `${f.key} missing mediaType`).toBeTruthy();
+      }
+    }
+    const mz = getScenarioBySlug('memory-zero');
+    expect(mz.fragments.filter((f) => f.media?.mediaType === 'cctv').length).toBeGreaterThanOrEqual(3);
+    expect(mz.fragments.filter((f) => f.media?.mediaType === 'image').length).toBeGreaterThanOrEqual(3);
+    expect(mz.fragments.filter((f) => f.media?.mediaType === 'audio').length).toBeGreaterThanOrEqual(4);
+    expect(mz.fragments.filter((f) => f.media?.mediaType === 'sensor').length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('redacts media payload when a fragment is hidden by FORGOTTEN_FACE or BLACKOUT', () => {
+    let s = makeLobbyWithPlayers(4);
+    s = applyAction(s, { type: 'START_MATCH', actorId: 'u0', seed: 11 }, 1000).state;
+    const mz = { ...getScenarioBySlug('memory-zero'), allowedDistortions: ['FORGOTTEN_FACE' as DistortionKind] };
+    triggerDistortion(s, mz, 2000, 123);
+
+    const hiddenFrag = s.fragments.find((f) => f.hiddenByDistortion);
+    expect(hiddenFrag).toBeTruthy();
+    const ownerId = hiddenFrag!.ownerIds[0];
+    const v = viewFor(s, ownerId, 2000);
+    const seen = v.myFragments.find((f) => f.instanceId === hiddenFrag!.instanceId);
+    expect(seen?.hiddenByDistortion).toBe(true);
+    expect(seen?.media).toBeUndefined();
+    expect(JSON.stringify(v)).not.toContain('"contradictsKey"');
+  });
+});
+

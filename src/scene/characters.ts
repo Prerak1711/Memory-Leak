@@ -28,7 +28,8 @@ export interface LobbyCharactersRig {
     elapsed: number,
     distortion: number,
     motionScale: number,
-    instant?: boolean
+    instant?: boolean,
+    speakingUserIds?: string[]
   ) => void;
   dispose: () => void;
 }
@@ -335,7 +336,8 @@ export function buildLobbyCharacters(): LobbyCharactersRig {
     elapsed: number,
     distortion: number,
     motionScale: number,
-    instant = false
+    instant = false,
+    speakingUserIds?: string[]
   ) => {
     stations.forEach((st, i) => {
       const p = players[i];
@@ -374,12 +376,20 @@ export function buildLobbyCharacters(): LobbyCharactersRig {
         st.labelTex.needsUpdate = true;
       }
 
+      const isSpeaking = Boolean(speakingUserIds?.includes(p.userId));
+      const speakWave = isSpeaking ? Math.abs(Math.sin(elapsed * 9.5 + st.phaseOffset)) : 0;
+
       const breath = Math.sin(elapsed * 1.6 + st.phaseOffset) * motionScale;
+      st.visorMat.emissiveIntensity = isSpeaking ? 2.1 + speakWave * 1.6 : p.ready ? 1.65 : 1.1;
+      st.accentMat.emissiveIntensity = isSpeaking ? 1.9 + speakWave * 1.2 : p.ready ? 1.65 : 0.75;
+      st.ringMat.emissiveIntensity = isSpeaking ? 1.85 + speakWave * 1.3 : p.ready ? 1.45 : 0.52;
+
       st.torso.position.y = 1.3 + breath * 0.015;
-      st.torso.rotation.x = distortion > 0.2 ? -0.14 * distortion : breath * 0.012;
+      st.torso.rotation.x = distortion > 0.2 ? -0.14 * distortion : breath * 0.012 + speakWave * 0.025;
       st.head.rotation.y = Math.sin(elapsed * 0.65 + st.phaseOffset) * 0.22 * motionScale;
-      st.leftArm.rotation.z = 0.05 + breath * 0.02;
-      st.rightArm.rotation.z = -0.05 - breath * 0.02;
+      st.head.rotation.x = isSpeaking ? Math.sin(elapsed * 11 + st.phaseOffset) * 0.045 * motionScale : 0;
+      st.leftArm.rotation.z = 0.05 + breath * 0.02 + speakWave * 0.04;
+      st.rightArm.rotation.z = -0.05 - breath * 0.02 - speakWave * 0.06;
     });
   };
 

@@ -1,12 +1,25 @@
 import * as THREE from 'three';
 import type { ArchiveTextureLibrary } from './textures';
 
+export interface InteractiveDoorRig {
+  id: string;
+  label: string;
+  locationId: 'vault-b' | 'security-bay';
+  leftLeaf: THREE.Mesh;
+  rightLeaf: THREE.Mesh;
+  open: boolean;
+  progress: number;
+}
+
 export interface ArchiveArchitectureRig {
   group: THREE.Group;
   turbine: THREE.Group;
   conduitMats: THREE.MeshStandardMaterial[];
   warningLightMats: THREE.MeshStandardMaterial[];
   shaftMat: THREE.ShaderMaterial;
+  doors: InteractiveDoorRig[];
+  interactables: THREE.Object3D[];
+  updateDoors: (dt: number) => void;
   dispose: () => void;
 }
 
@@ -24,6 +37,8 @@ export function buildArchiveArchitecture(tex: ArchiveTextureLibrary): ArchiveArc
   const group = new THREE.Group();
   const conduitMats: THREE.MeshStandardMaterial[] = [];
   const warningLightMats: THREE.MeshStandardMaterial[] = [];
+  const doors: InteractiveDoorRig[] = [];
+  const interactables: THREE.Object3D[] = [];
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
 
@@ -289,20 +304,50 @@ export function buildArchiveArchitecture(tex: ArchiveTextureLibrary): ArchiveArc
     bayPivot.rotation.y = -bayAngle - Math.PI / 2;
 
     if (isCorridor) {
-      // Heavy industrial blast door frame + recessed lit bulkhead
+      // Heavy industrial dual-leaf interactive blast door + recessed lit corridor backing
+      const isVaultDoor = i === 9;
+      const doorId = isVaultDoor ? 'door-vault-b' : 'door-security';
+      const doorLabel = isVaultDoor ? 'Toggle Vault B Blast Door' : 'Toggle Security Bay Blast Door';
+      const locId: 'vault-b' | 'security-bay' = isVaultDoor ? 'vault-b' : 'security-bay';
+
       const frameLeft = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.75, 5.4, 1.8)), midSteelMat);
       frameLeft.position.set(-2.3, 2.7, 0);
       const frameRight = frameLeft.clone();
       frameRight.position.x = 2.3;
       const lintel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.35, 1.1, 1.9)), midSteelMat);
       lintel.position.set(0, 5.4, 0);
-      const doorSlab = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.9, 4.8, 0.35)), darkSteelMat);
-      doorSlab.position.set(0, 2.4, -0.65);
-      const doorSeam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.12, 4.8, 0.4)), amberWarnMat);
-      doorSeam.position.set(0, 2.4, -0.58);
+
+      // Recessed inner corridor alcove so opening the door reveals real lit depth
+      const innerBack = new THREE.Mesh(
+        trackGeo(new THREE.PlaneGeometry(4.2, 4.9)),
+        trackMat(new THREE.MeshBasicMaterial({ color: isVaultDoor ? 0x0c2233 : 0x261a0e }))
+      );
+      innerBack.position.set(0, 2.45, -1.85);
+      const innerStrip = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(3.8, 0.08, 0.1)),
+        isVaultDoor ? cyanConduitMat : amberWarnMat
+      );
+      innerStrip.position.set(0, 4.55, -1.55);
+
+      const leftLeaf = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.94, 4.8, 0.32)), darkSteelMat);
+      leftLeaf.position.set(-0.98, 2.4, -0.62);
+      const rightLeaf = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.94, 4.8, 0.32)), darkSteelMat);
+      rightLeaf.position.set(0.98, 2.4, -0.62);
+
+      const doorSeam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 4.8, 0.36)), isVaultDoor ? cyanConduitMat : amberWarnMat);
+      doorSeam.position.set(1.92 / 2, 0, 0.02);
+      leftLeaf.add(doorSeam);
+
       const doorHazard = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.2, 0.32, 0.45)), hazardMat);
       doorHazard.position.set(0, 4.72, 0.32);
-      bayPivot.add(frameLeft, frameRight, lintel, doorSlab, doorSeam, doorHazard);
+
+      const doorMeta = { kind: 'door', id: doorId, label: doorLabel, locationId: locId };
+      leftLeaf.userData.interactable = doorMeta;
+      rightLeaf.userData.interactable = doorMeta;
+      interactables.push(leftLeaf, rightLeaf);
+      doors.push({ id: doorId, label: doorLabel, locationId: locId, leftLeaf, rightLeaf, open: false, progress: 0 });
+
+      bayPivot.add(frameLeft, frameRight, lintel, innerBack, innerStrip, leftLeaf, rightLeaf, doorHazard);
     } else {
       // Twin-level server rack alcove bank
       for (const offset of [-1.45, 0, 1.45]) {
@@ -502,13 +547,13 @@ export function buildArchiveArchitecture(tex: ArchiveTextureLibrary): ArchiveArc
       metalness: 0.1,
     })
   );
-  const consolePlacements: Array<[number, number, number]> = [
-    [-7.4, 7.6, 0.72],
-    [7.2, 6.8, -0.78],
-    [-8.5, -5.2, 2.3],
-    [8.6, -4.8, -2.2],
+  const consolePlacements: Array<[number, number, number, string, string, 'core-atrium' | 'vault-b' | 'security-bay' | 'ops-bridge']> = [
+    [-7.4, 7.6, 0.72, 'con-security', 'Access Security Bay Console', 'security-bay'],
+    [7.2, 6.8, -0.78, 'con-vault', 'Inspect Vault B Terminal 04', 'vault-b'],
+    [-8.5, -5.2, 2.3, 'con-ops', 'Operations Bridge Monitor', 'ops-bridge'],
+    [8.6, -4.8, -2.2, 'con-core', 'Core Atrium Diagnostic', 'core-atrium'],
   ];
-  for (const [cx, cz, ry] of consolePlacements) {
+  for (const [cx, cz, ry, cid, label, locId] of consolePlacements) {
     const cg = new THREE.Group();
     cg.position.set(cx, 0, cz);
     cg.rotation.y = ry;
@@ -525,9 +570,25 @@ export function buildArchiveArchitecture(tex: ArchiveTextureLibrary): ArchiveArc
     const frame = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.76, 0.82, 0.08)), darkSteelMat);
     frame.position.set(0, 1.38, -0.27);
     frame.rotation.x = -0.2;
+
+    const meta = { kind: 'console', id: cid, label, locationId: locId };
+    screen.userData.interactable = meta;
+    base.userData.interactable = meta;
+    interactables.push(screen, base);
+
     cg.add(base, desk, frame, screen);
     group.add(cg);
   }
+
+  const updateDoors = (dt: number) => {
+    for (const d of doors) {
+      const target = d.open ? 1 : 0;
+      d.progress = THREE.MathUtils.damp(d.progress, target, 4.5, dt);
+      const slide = d.progress * 1.55;
+      d.leftLeaf.position.x = -0.98 - slide;
+      d.rightLeaf.position.x = 0.98 + slide;
+    }
+  };
 
   return {
     group,
@@ -535,6 +596,9 @@ export function buildArchiveArchitecture(tex: ArchiveTextureLibrary): ArchiveArc
     conduitMats,
     warningLightMats,
     shaftMat,
+    doors,
+    interactables,
+    updateDoors,
     dispose: () => {
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());

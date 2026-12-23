@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import type { EvidenceType, GamePhase, PlayerSummaryView } from '@/shared/types';
+import type { EvidenceType, GamePhase, InvestigationLocationId, MediaType, PlayerSummaryView } from '@/shared/types';
 import type { QualityLevel } from '@/lib/store';
+import { audioManager } from '@/lib/audio';
 import { createArchiveEnvironmentMap, createArchiveTextures } from '@/scene/textures';
 import { buildArchiveArchitecture } from '@/scene/architecture';
 import { buildMemoryCore } from '@/scene/memoryCore';
@@ -12,7 +13,11 @@ import { createPostPipeline, type PostPipeline } from '@/scene/postprocessing';
 export interface SceneFragmentInput {
   instanceId: string;
   title: string;
+  key?: string;
   type: EvidenceType;
+  mediaType?: MediaType;
+  imageUrl?: string | null;
+  cameraId?: string;
   shared: boolean;
   obscured: boolean;
 }
@@ -22,11 +27,15 @@ interface ArchiveSceneProps {
   players: PlayerSummaryView[];
   fragments: SceneFragmentInput[];
   selectedFragmentId: string | null;
+  activeLocation?: InvestigationLocationId;
+  speakingUserIds?: string[];
   distortionActive: boolean;
   quality: QualityLevel;
   reducedMotion: boolean;
   slotStates?: number[];
   onSelectFragment?: (instanceId: string) => void;
+  onSelectLocation?: (locationId: InvestigationLocationId) => void;
+  onHoverPrompt?: (prompt: string | null) => void;
 }
 
 type CameraPresetOverride =
@@ -35,6 +44,9 @@ type CameraPresetOverride =
   | 'core-closeup'
   | 'lobby'
   | 'exploration'
+  | 'vault-b'
+  | 'security-bay'
+  | 'ops-bridge'
   | 'inspect'
   | 'distortion'
   | 'reconstruction'
@@ -78,11 +90,15 @@ export const ArchiveScene: React.FC<ArchiveSceneProps> = ({
   players,
   fragments,
   selectedFragmentId,
+  activeLocation = 'core-atrium',
+  speakingUserIds = [],
   distortionActive,
   quality,
   reducedMotion,
   slotStates = [0, 0, 0, 0, 0],
   onSelectFragment,
+  onSelectLocation,
+  onHoverPrompt,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState(false);
@@ -92,11 +108,15 @@ export const ArchiveScene: React.FC<ArchiveSceneProps> = ({
     players,
     fragments,
     selectedFragmentId,
+    activeLocation,
+    speakingUserIds,
     distortionActive,
     quality,
     reducedMotion,
     slotStates,
     onSelectFragment,
+    onSelectLocation,
+    onHoverPrompt,
   });
 
   useEffect(() => {
@@ -105,13 +125,31 @@ export const ArchiveScene: React.FC<ArchiveSceneProps> = ({
       players,
       fragments,
       selectedFragmentId,
+      activeLocation,
+      speakingUserIds,
       distortionActive,
       quality,
       reducedMotion,
       slotStates,
       onSelectFragment,
+      onSelectLocation,
+      onHoverPrompt,
     };
-  }, [mode, players, fragments, selectedFragmentId, distortionActive, quality, reducedMotion, slotStates, onSelectFragment]);
+  }, [
+    mode,
+    players,
+    fragments,
+    selectedFragmentId,
+    activeLocation,
+    speakingUserIds,
+    distortionActive,
+    quality,
+    reducedMotion,
+    slotStates,
+    onSelectFragment,
+    onSelectLocation,
+    onHoverPrompt,
+  ]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -286,6 +324,14 @@ export const ArchiveScene: React.FC<ArchiveSceneProps> = ({
     let hoveredId: string | null = null;
     let lastRaycast = 0;
 
+    let lastPrompt: string | null = null;
+    const setPrompt = (next: string | null) => {
+      if (next !== lastPrompt) {
+        lastPrompt = next;
+        propsRef.current.onHoverPrompt?.(next);
+      }
+    };
+
     const handlePointerMove = (e: PointerEvent) => {
       const rect = renderer.domElement.getBoundingClientRect();
       const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -297,34 +343,76 @@ export const ArchiveScene: React.FC<ArchiveSceneProps> = ({
       const now = performance.now();
       if (now - lastRaycast < 65) return;
       lastRaycast = now;
-      if (!ev.shardsGroup.visible || ev.hitboxes.length === 0) {
-        hoveredId = null;
-        renderer.domElement.style.cursor = 'default';
-        return;
-      }
       raycaster.setFromCamera(pointer, camera);
-      const hits = raycaster.intersectObjects(ev.hitboxes, false);
-      if (hits.length > 0) {
-        hoveredId = (hits[0].object.userData.instanceId as string) ?? null;
-        renderer.domElement.style.cursor = 'pointer';
-      } else {
-        hoveredId = null;
-        renderer.domElement.style.cursor = 'default';
+
+      if (ev.shardsGroup.visible && ev.hitboxes.length > 0) {
+        const shardHits = raycaster.intersectObjects(ev.hitboxes, false);
+        if (shardHits.length > 0) {
+          hoveredId = (shardHits[0].object.userData.instanceId as string) ?? null;
+          const match = propsRef.current.fragments.find((f) => f.instanceId === hoveredId);
+          setPrompt(match ? `Inspect Evidence · ${match.title}` : 'Inspect Evidence');
+          renderer.domElement.style.cursor = 'pointer';
+          return;
+        }
       }
+      hoveredId = null;
+
+      if (propsRef.current.mode !== 'lobby') {
+        const propHits = raycaster.intersectObjects(arch.interactables, false);
+        if (propHits.length > 0) {
+          const meta = propHits[0].object.userData.interactable as
+            | { kind: 'door' | 'console'; id: string; label: string; locationId: InvestigationLocationId }
+            | undefined;
+          if (meta) {
+            setPrompt(meta.label);
+            renderer.domElement.style.cursor = 'pointer';
+            return;
+          }
+        }
+      }
+
+      setPrompt(null);
+      renderer.domElement.style.cursor = 'default';
     };
 
     const handlePointerDown = (e: PointerEvent) => {
-      if (!ev.shardsGroup.visible || ev.hitboxes.length === 0) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.set(
         ((e.clientX - rect.left) / rect.width) * 2 - 1,
         -((e.clientY - rect.top) / rect.height) * 2 + 1
       );
       raycaster.setFromCamera(pointer, camera);
-      const hits = raycaster.intersectObjects(ev.hitboxes, false);
-      if (hits.length > 0) {
-        const id = hits[0].object.userData.instanceId as string;
-        if (id) propsRef.current.onSelectFragment?.(id);
+
+      if (ev.shardsGroup.visible && ev.hitboxes.length > 0) {
+        const shardHits = raycaster.intersectObjects(ev.hitboxes, false);
+        if (shardHits.length > 0) {
+          const id = shardHits[0].object.userData.instanceId as string;
+          if (id) {
+            audioManager.playInspect();
+            propsRef.current.onSelectFragment?.(id);
+            return;
+          }
+        }
+      }
+
+      if (propsRef.current.mode !== 'lobby') {
+        const propHits = raycaster.intersectObjects(arch.interactables, false);
+        if (propHits.length > 0) {
+          const meta = propHits[0].object.userData.interactable as
+            | { kind: 'door' | 'console'; id: string; label: string; locationId: InvestigationLocationId }
+            | undefined;
+          if (meta?.kind === 'door') {
+            const door = arch.doors.find((d) => d.id === meta.id);
+            if (door) {
+              door.open = !door.open;
+              audioManager.playDoorSlide();
+              if (door.open) propsRef.current.onSelectLocation?.(meta.locationId);
+            }
+          } else if (meta?.kind === 'console') {
+            audioManager.playConsoleBeep();
+            propsRef.current.onSelectLocation?.(meta.locationId);
+          }
+        }
       }
     };
 
@@ -391,12 +479,16 @@ export const ArchiveScene: React.FC<ArchiveSceneProps> = ({
         activeView === 'discussion' ||
         activeView === 'final_investigation' ||
         activeView === 'distortion' ||
+        activeView === 'vault-b' ||
+        activeView === 'security-bay' ||
+        activeView === 'ops-bridge' ||
         isInspect;
 
       distBlend = instant ? (isDistortion ? 1 : 0) : THREE.MathUtils.damp(distBlend, isDistortion ? 1 : 0, 3.8, dt);
 
-      // Update cooling turbine
+      // Update cooling turbine & interactive sliding blast doors
       arch.turbine.rotation.y += dt * (isDistortion ? 0.85 : 0.22) * motionScale;
+      arch.updateDoors(dt);
 
       // Update Memory Core rig
       core.update(dt, elapsed, distBlend, motionScale);
@@ -405,7 +497,7 @@ export const ArchiveScene: React.FC<ArchiveSceneProps> = ({
       chars.group.visible = isLobby;
       if (isLobby) {
         const displayPlayers = overridePreset === 'lobby' && s.players.length === 0 ? DEMO_PLAYERS : s.players;
-        chars.sync(displayPlayers, dt, elapsed, distBlend, motionScale, instant);
+        chars.sync(displayPlayers, dt, elapsed, distBlend, motionScale, instant, s.speakingUserIds);
       }
 
       // Sync Evidence Shards
@@ -487,12 +579,27 @@ export const ArchiveScene: React.FC<ArchiveSceneProps> = ({
         _targetPos.y += 0.15;
         _targetLook.copy(focusedPos);
       } else {
-        _targetPos.set(
-          Math.sin(elapsed * 0.08) * 1.1 + pointerX * 0.45 * motionScale,
-          3.25 + pointerY * 0.2 * motionScale,
-          13.2
-        );
-        _targetLook.set(0, 2.35, 0.5);
+        const locView =
+          overridePreset === 'vault-b' || overridePreset === 'security-bay' || overridePreset === 'ops-bridge'
+            ? overridePreset
+            : s.activeLocation;
+        if (locView === 'vault-b') {
+          _targetPos.set(9.2 + pointerX * 0.4 * motionScale, 2.35 + pointerY * 0.16 * motionScale, 9.6);
+          _targetLook.set(2.5, 2.1, -6.0);
+        } else if (locView === 'security-bay') {
+          _targetPos.set(-9.6 + pointerX * 0.35 * motionScale, 2.25 + pointerY * 0.14 * motionScale, 9.2);
+          _targetLook.set(-2.0, 2.1, 1.5);
+        } else if (locView === 'ops-bridge') {
+          _targetPos.set(-5.8 + pointerX * 0.45 * motionScale, 8.6 + pointerY * 0.18 * motionScale, 12.6);
+          _targetLook.set(0, 1.8, -1.5);
+        } else {
+          _targetPos.set(
+            Math.sin(elapsed * 0.08) * 1.1 + pointerX * 0.45 * motionScale,
+            3.25 + pointerY * 0.2 * motionScale,
+            13.2
+          );
+          _targetLook.set(0, 2.35, 0.5);
+        }
       }
 
       if (isDistortion && !s.reducedMotion) {

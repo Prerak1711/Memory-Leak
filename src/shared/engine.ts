@@ -50,6 +50,7 @@ export interface FragmentInstance {
   hiddenByDistortion: boolean;
   isEcho: boolean;
   isShifted: boolean;
+  media?: ScenarioFragment['media'];
 }
 
 export interface DistortionState {
@@ -312,6 +313,7 @@ function setupRound(state: MatchState, scenario: ScenarioDefinition, now: number
       hiddenByDistortion: false,
       isEcho: false,
       isShifted: false,
+      media: frag.media ? structuredClone(frag.media) : undefined,
     });
   };
 
@@ -431,6 +433,12 @@ export function triggerDistortion(state: MatchState, scenario: ScenarioDefinitio
         hiddenByDistortion: false,
         isEcho: true,
         isShifted: false,
+        media: source.media
+          ? {
+              ...structuredClone(source.media),
+              corruptedFrames: source.media.corruptedFrames ?? [2, 5, 7],
+            }
+          : undefined,
       });
       affectedInstanceId = echoId;
       privateDetailsByUser[echoOwner] = `An echo copy of "${source.title}" materialized in your archive shard.`;
@@ -1045,6 +1053,7 @@ export function viewFor(state: MatchState, viewerUserId: string, serverNow: numb
       hiddenByDistortion: hidden,
       obstructedReason: obstructed ? 'BLACKOUT' : hidden ? 'FORGOTTEN_FACE' : undefined,
       verificationVerdict: viewer?.verifiedInstances[f.instanceId],
+      media: hidden || obstructed ? undefined : f.media,
     };
   };
 
@@ -1139,6 +1148,7 @@ export function viewFor(state: MatchState, viewerUserId: string, serverNow: numb
           briefing: scenario.briefing,
           difficulty: scenario.difficulty,
           options: scenario.options,
+          characters: scenario.characters ?? [],
         }
       : null,
     players: state.players.map((p) => ({

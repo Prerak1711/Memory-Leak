@@ -106,8 +106,596 @@ var ReconstructionAccusePayload = SocketAckBase.extend({
   targetIds: z.array(z.string().min(1)).max(3)
 });
 
+// src/shared/scenarioMedia.ts
+var SCENARIO_CHARACTERS = {
+  "memory-zero": [
+    {
+      id: "char-sato",
+      name: "Dr. Mara Sato",
+      roleTitle: "Lead Archive Scientist",
+      clearance: "L4 \xB7 VAULT ACCESS",
+      accentColor: "#38bdf8",
+      locationId: "vault-b",
+      alibi: "Claims she reviewed cold-storage checksums remotely from the Operations Bridge until the alarm sounded.",
+      bio: "Oversees deep-storage integrity inside Sub-Level 4. Wears a white lab coat with blue ink pen pockets.",
+      dialogue: [
+        {
+          prompt: "Where were you at 02:11?",
+          answer: "I logged into the bridge workstation to double-check index parity. My coat stays in the locker outside Vault B."
+        },
+        {
+          prompt: "Did you use the physical purge key?",
+          answer: "No. You cannot purge a root index without bypassing the thermal interlock, and I never carry maintenance tools."
+        },
+        {
+          prompt: "What do you think caused the shutdown?",
+          answer: "The coolant audio tape sounded like a catastrophic pump failure. That explains why the strobes went red."
+        }
+      ]
+    },
+    {
+      id: "char-kessler",
+      name: "Jonas Kessler",
+      roleTitle: "Senior Systems Engineer",
+      clearance: "L3 \xB7 MAINTENANCE",
+      accentColor: "#f59e0b",
+      locationId: "vault-b",
+      alibi: "Claims he signed out the bypass wrench earlier for a routine daytime calibration and never opened the panel.",
+      bio: "Maintains physical interlocks, cooling loops, and server racks. Carries a muted yellow canvas tool satchel.",
+      dialogue: [
+        {
+          prompt: "Why is your badge on the Vault B airlock log?",
+          answer: "Door sensors sometimes lag after a surge. I walked down near 01:55, checked the latches, and left before two."
+        },
+        {
+          prompt: "What about the coolant loops?",
+          answer: "If Loop B ruptured, the grating floor would be flooded. Nobody has checked the dry pressure logs closely enough."
+        },
+        {
+          prompt: "Did anyone help you inspect Terminal 04?",
+          answer: "I work solo on maintenance rounds. Ask Dr. Sato if she saw anything unusual on her telemetry screen."
+        }
+      ]
+    },
+    {
+      id: "char-lin",
+      name: "Director Lin",
+      roleTitle: "Night Operations Director",
+      clearance: "L4 \xB7 READ-ONLY OPS",
+      accentColor: "#a78bfa",
+      locationId: "ops-bridge",
+      alibi: "Was upstairs on the Operations Bridge drinking coffee during the entire purge window.",
+      bio: "Commands administrative oversight from Sub-Level 3. Operations Bridge consoles lack purge privileges.",
+      dialogue: [
+        {
+          prompt: "Could the purge have been triggered from here?",
+          answer: "Impossible. The bridge and Substation 2 are strictly read-only monitoring zones after 22:00."
+        },
+        {
+          prompt: "Did you hear anything over the intercom?",
+          answer: "Only a brief hiss before the fire strobes triggered. Then someone dropped a panicked pump clip on node nine."
+        },
+        {
+          prompt: "Was there a grid brownout tonight?",
+          answer: "Substation load stayed dead flat. The UPS racks never even flickered onto battery."
+        }
+      ]
+    },
+    {
+      id: "char-omar",
+      name: "Security Omar",
+      roleTitle: "Perimeter Guard",
+      clearance: "L2 \xB7 STAIRWELL & DOCK",
+      accentColor: "#34d399",
+      locationId: "security-bay",
+      alibi: "Locking the upper stairwell gate and exterior loading dock latch between 02:08 and 02:13.",
+      bio: "Night-shift perimeter guard assigned to upper corridor gates and external access hatches.",
+      dialogue: [
+        {
+          prompt: "Did anyone enter from outside Sub-Level 4?",
+          answer: "Zero. The stairwell gate was padlocked on camera at 02:08:59, and the dock latch never moved."
+        },
+        {
+          prompt: "What did you see on the glass corridor cam?",
+          answer: "I caught a reflection near Vault B\u2014someone in white with a yellow satchel. Hard to make out a face."
+        },
+        {
+          prompt: "Did you hear the alarm before the override?",
+          answer: "Check the command timestamps carefully. The console chime came before the red strobes in my log."
+        }
+      ]
+    }
+  ],
+  "the-missing-hour": [
+    {
+      id: "char-vance",
+      name: "Elena Vance",
+      roleTitle: "Senior Archive Auditor",
+      clearance: "L4 \xB7 AUDIT & REELS",
+      accentColor: "#38bdf8",
+      locationId: "ops-bridge",
+      alibi: "Says she was auditing firmware release notes when every workstation jumped from 01:00 to 02:00.",
+      bio: "Coordinates chain-of-custody logs for physical archive reels and vendor compliance notices.",
+      dialogue: [
+        {
+          prompt: "What happened to the missing hour?",
+          answer: "We assumed Chronos v3.4 hit a leap-second overflow until people started checking mechanical wall clocks."
+        },
+        {
+          prompt: "Did you enter the Timing Sync Chamber?",
+          answer: "Only to check if the rack clocks reset properly after 02:00."
+        }
+      ]
+    },
+    {
+      id: "char-chen",
+      name: "Wei Chen",
+      roleTitle: "Systems Lead",
+      clearance: "L4 \xB7 TIMING BUS",
+      accentColor: "#f59e0b",
+      locationId: "vault-b",
+      alibi: "Claims he stayed at workstation CHEN-02 drafting a vendor incident bulletin.",
+      bio: "Oversees hardware NTP synchronization and magnetic reel transfer chutes.",
+      dialogue: [
+        {
+          prompt: "Can firmware really jump sixty minutes?",
+          answer: "Older drafts said it could under rare overflow conditions. Look closely at the advisory memo header."
+        },
+        {
+          prompt: "Were the corridor doors wedged?",
+          answer: "Maintenance leaves brass shims near the north chute sometimes. Could be unrelated."
+        }
+      ]
+    },
+    {
+      id: "char-nair",
+      name: "Priya Nair",
+      roleTitle: "Records Specialist",
+      clearance: "L2 \xB7 ANNEX",
+      accentColor: "#34d399",
+      locationId: "security-bay",
+      alibi: "Conducting an inventory checklist at the exterior parking gate with Officer Gomez.",
+      bio: "Logs exterior shipments and archive canister manifests.",
+      dialogue: [
+        {
+          prompt: "Were you near North Airlock at 01:40?",
+          answer: "No. Officer Gomez and I were reading serial numbers over the gatehouse radio from 01:15 to 01:55."
+        }
+      ]
+    },
+    {
+      id: "char-gomez",
+      name: "Officer Gomez",
+      roleTitle: "Gatehouse Security",
+      clearance: "L2 \xB7 EXTERIOR",
+      accentColor: "#a78bfa",
+      locationId: "security-bay",
+      alibi: "Radio-logged at the exterior gatehouse alongside Priya Nair throughout the hour.",
+      bio: "Controls vehicle access and Polaroid rounds for analog clock checks.",
+      dialogue: [
+        {
+          prompt: "What did the analog pendulum clock show?",
+          answer: "01:27 dead on, right while the wall display beside it insisted it was 02:00."
+        }
+      ]
+    }
+  ],
+  "room-404": [
+    {
+      id: "char-mercer",
+      name: "Dr. Owen Mercer",
+      roleTitle: "HR & Research Lead",
+      clearance: "L4 \xB7 PERSONNEL",
+      accentColor: "#f59e0b",
+      locationId: "ops-bridge",
+      alibi: "Suggests R. Hale is a legacy SQL ghost record left behind during a 2019 migration.",
+      bio: "Manages personnel provisioning and restricted research reel assignments.",
+      dialogue: [
+        {
+          prompt: "Who is Analyst R. Hale?",
+          answer: "Honestly? I think our payroll migration spawned a phantom row. Nobody I know has ever met Hale."
+        }
+      ]
+    },
+    {
+      id: "char-alvarez",
+      name: "Sofia Alvarez",
+      roleTitle: "Facilities Archivist",
+      clearance: "L3 \xB7 BADGES & PLANS",
+      accentColor: "#38bdf8",
+      locationId: "security-bay",
+      alibi: "Claims municipal records confirm Room 404 was demolished and filled with concrete in 2021.",
+      bio: "Operates badge printing equipment and Sector 4 renovation invoices.",
+      dialogue: [
+        {
+          prompt: "Why is there a blueprint stamp for 2021?",
+          answer: "If the city demolished it, that explains why the rear wall of Sector 4 feels shorter than the map."
+        }
+      ]
+    },
+    {
+      id: "char-grant",
+      name: "Director Grant",
+      roleTitle: "Executive Director",
+      clearance: "L4 \xB7 OVERSIGHT",
+      accentColor: "#a78bfa",
+      locationId: "core-atrium",
+      alibi: "Attending an offshore summit during the entire week R. Hale\u2019s alias and badge appeared.",
+      bio: "Oversees quarterly archive audits from headquarters.",
+      dialogue: [
+        {
+          prompt: "Did you authorize any covert relocation?",
+          answer: "Never. And I was out of the country when the drywall invoice and badge were issued."
+        }
+      ]
+    }
+  ]
+};
+var FRAGMENT_MEDIA = {
+  // === MEMORY ZERO (All 22 fragments with accurate media, annotations, transcripts & telemetry) ===
+  "frag-mz-01": {
+    mediaType: "cctv",
+    mediaKey: "mz-01",
+    cameraId: "CAM-VB-04",
+    durationSec: 18,
+    fps: 12,
+    locationId: "vault-b",
+    annotations: [
+      { id: "mz01-a1", x: 61, y: 54, w: 18, h: 28, label: "Two technicians", note: "Two figures kneel directly beside Terminal 04 in dark utility gear.", suspicious: true },
+      { id: "mz01-a2", x: 42, y: 76, w: 22, h: 14, label: "Dry grating floor", note: "No coolant puddles, condensation leaks, or vapor plumes anywhere on the floor." },
+      { id: "mz01-a3", x: 32, y: 38, w: 14, h: 16, label: "Rack frost normal", note: "Surface frost remains intact \u2014 rack temperature holds steady at 14 \xB0C." }
+    ],
+    investigationMeta: { Sensor: "Cold-Storage Overhead CCTV", Temp: "14.0 \xB0C (Nominal)", Status: "Unbroken Feed" }
+  },
+  "frag-mz-02": {
+    mediaType: "document",
+    mediaKey: "mz-02",
+    locationId: "security-bay",
+    reportLines: [
+      "AIRLOCK ACCESS LEDGER \u2014 SUB-LEVEL 4 / VAULT B",
+      "--------------------------------------------------",
+      "01:58:14  LOCK_STATUS     SEALED (ARMED)",
+      "02:09:42  BADGE_READ_1    M. SATO      [L4 \xB7 VALID]",
+      "02:09:53  BADGE_READ_2    J. KESSLER   [L3 \xB7 VALID]",
+      "02:09:55  DOOR_ACTUATE    OPEN (11s dual-key interval)",
+      "02:15:08  DOOR_ACTUATE    CLOSE / RE-ARM",
+      "NOTE: Optical door-strike sensor confirmed physical card swipe."
+    ],
+    annotations: [
+      { id: "mz02-a1", x: 45, y: 42, label: "Dual entry", note: "M. SATO and J. KESSLER entered just 11 seconds apart.", suspicious: true }
+    ],
+    investigationMeta: { Reader: "VB-AIRLOCK-01", AuthMode: "Dual Keycard", Integrity: "Signed Ribbon" }
+  },
+  "frag-mz-03": {
+    mediaType: "audio",
+    mediaKey: "mz-03",
+    cameraId: "MIC-INT-02",
+    durationSec: 12,
+    locationId: "vault-b",
+    transcript: [
+      { timeSec: 0, speaker: "AMBIENT", text: "[Sub-zero compressor hum, 42 Hz steady floor]" },
+      { timeSec: 2, speaker: "SFX", text: "[Muted latch hiss \u2014 intercom line left open]" },
+      { timeSec: 5, speaker: "J. KESSLER", text: '"Interlock bypassed, Mara."' },
+      { timeSec: 8, speaker: "J. KESSLER", text: '"Enter the purge key before the strobes wake upstairs."' }
+    ],
+    investigationMeta: { Channel: "Intercom Bleed CH-02", SampleRate: "48 kHz PCM", NoiseFloor: "42 Hz Native" }
+  },
+  "frag-mz-04": {
+    mediaType: "document",
+    mediaKey: "mz-04",
+    locationId: "vault-b",
+    reportLines: [
+      "LOCAL_TTY_04 // VAULT B CONSOLE AUDIT",
+      "--------------------------------------------------",
+      "02:12:51  USER_SESSION    LOCAL_PHYSICAL_CONSOLE",
+      "02:12:55  CMD             /archive/override --disable-interlock",
+      "02:12:55  EXIT_CODE       0 (SUCCESS)",
+      "02:13:39  BUS_EVENT       FIRE_STROBE_RELAY_TRIPPED (+44s)",
+      "02:14:22  CMD             PURGE_ROOT_INDEX --toggle-key",
+      "REMOTE_SSH: DISABLED (AIR-GAP)"
+    ],
+    investigationMeta: { Terminal: "LOCAL_TTY_04", Network: "Air-Gapped", Offset: "-44s pre-alarm" }
+  },
+  "frag-mz-05": {
+    mediaType: "cctv",
+    mediaKey: "mz-05",
+    cameraId: "CAM-VB-02",
+    durationSec: 15,
+    fps: 10,
+    locationId: "vault-b",
+    annotations: [
+      { id: "mz05-a1", x: 50, y: 26, w: 38, h: 16, label: "Red strobe active", note: "Suppression beacons tripped at 02:13:39 in Vault B only.", suspicious: true },
+      { id: "mz05-a2", x: 50, y: 58, w: 46, h: 24, label: "Zero smoke / haze", note: "Optically clear corridor; particulate bus measured 0.00 mg/m\xB3." }
+    ],
+    telemetryUnit: "mg/m\xB3",
+    telemetryPoints: [
+      { label: "02:11", value: 0.01, threshold: 2 },
+      { label: "02:12", value: 0.01, threshold: 2 },
+      { label: "02:13:39", value: 0.02, threshold: 2 },
+      { label: "02:14", value: 0.01, threshold: 2 },
+      { label: "02:15", value: 0.01, threshold: 2 }
+    ],
+    investigationMeta: { Sensor: "CAM-VB-02 + Optical Bus", Particulate: "0.02 max (Threshold 2.0)", Zone: "Vault B Only" }
+  },
+  "frag-mz-06": {
+    mediaType: "document",
+    mediaKey: "mz-06",
+    locationId: "vault-b",
+    reportLines: [
+      "ARCHIVE ROOT PURGE RECEIPT",
+      "--------------------------------------------------",
+      "EVENT_ID:       PRG-021422-VB",
+      "COMMAND:        PURGE_ROOT_INDEX",
+      "AUTH_HARDWARE:  PHYSICAL_TOGGLE_KEY_VB04",
+      "COMPLETED_AT:   02:14:22 UTC",
+      "NETWORK_STATE:  INGRESS_OFFLINE",
+      "VERIFIED_BY:    LOCAL_BUS_SIGNATURE"
+    ],
+    investigationMeta: { Trigger: "Physical Toggle Key", Ingress: "OFFLINE", Zone: "Vault B" }
+  },
+  "frag-mz-07": {
+    mediaType: "image",
+    mediaKey: "mz-07",
+    cameraId: "CAM-COR-07",
+    locationId: "security-bay",
+    annotations: [
+      { id: "mz07-a1", x: 56, y: 49, w: 15, h: 30, label: "White lab coat sleeve", note: "Stitched white cuff matches Dr. Mara Sato\u2019s assigned laboratory coat.", suspicious: true },
+      { id: "mz07-a2", x: 61, y: 74, w: 16, h: 20, label: "Yellow tool satchel", note: "Muted yellow canvas satchel matches Jonas Kessler\u2019s maintenance kit.", suspicious: true },
+      { id: "mz07-a3", x: 84, y: 45, w: 16, h: 34, label: "Vault B bulkhead", note: "Reflection captured on corridor glass directly facing Vault B door." }
+    ],
+    investigationMeta: { Camera: "CAM-COR-07", Angle: "Glass Partition", Time: "02:10:51" }
+  },
+  "frag-mz-08": {
+    mediaType: "sensor",
+    mediaKey: "mz-08",
+    locationId: "ops-bridge",
+    telemetryUnit: "bar",
+    telemetryPoints: [
+      { label: "01:00", value: 4.2, threshold: 4.8 },
+      { label: "01:30", value: 4.2, threshold: 4.8 },
+      { label: "02:00", value: 4.2, threshold: 4.8 },
+      { label: "02:13", value: 4.2, threshold: 4.8 },
+      { label: "02:30", value: 4.2, threshold: 4.8 },
+      { label: "03:00", value: 4.2, threshold: 4.8 }
+    ],
+    reportLines: [
+      "COOLANT LOOP A & B PRESSURE LEDGER",
+      "LOOP A: 4.20 bar steady (01:00 - 03:00)",
+      "LOOP B: 4.20 bar steady (01:00 - 03:00)",
+      "LEAK_VALVES_OPENED: 0"
+    ],
+    investigationMeta: { Source: "Ops Bridge PLC", Nominal: "4.2 bar", LeakValves: "0 Triggered" }
+  },
+  "frag-mz-09": {
+    mediaType: "audio",
+    mediaKey: "mz-09",
+    cameraId: "PA-ATR-09",
+    durationSec: 11,
+    locationId: "core-atrium",
+    corruptedFrames: [3, 4, 5, 8],
+    transcript: [
+      { timeSec: 0, speaker: "SIGNAL", text: "[60 Hz electrical hum \u2014 anomalous baseline]" },
+      { timeSec: 2, speaker: "PA FEED", text: "[Metallic bang + rushing fluid audio effect]" },
+      { timeSec: 4.2, speaker: "ANOMALY", text: "[Hard waveform discontinuity / splice artifact]" },
+      { timeSec: 7, speaker: "ALARM", text: '[Synthesized surge siren \u2014 "CORE SHUTDOWN"]' }
+    ],
+    investigationMeta: { Node: "PA-ATR-09", NoiseFloor: "60 Hz Mismatch", Integrity: "Signal Anomalies" }
+  },
+  "frag-mz-10": {
+    mediaType: "sensor",
+    mediaKey: "mz-10",
+    locationId: "ops-bridge",
+    telemetryUnit: "% nom",
+    telemetryPoints: [
+      { label: "01:00", value: 99.8, threshold: 95 },
+      { label: "01:45", value: 100.1, threshold: 95 },
+      { label: "02:13", value: 100.3, threshold: 95 },
+      { label: "02:14", value: 99.9, threshold: 95 },
+      { label: "02:30", value: 100.2, threshold: 95 },
+      { label: "03:00", value: 100, threshold: 95 }
+    ],
+    reportLines: [
+      "SUBSTATION 2 LOAD REPORT",
+      "Grid deviation remained within \xB10.4% of nominal.",
+      "Backup UPS battery discharge events: 0."
+    ],
+    investigationMeta: { Substation: "SUB-02", Variance: "\xB10.4%", UPSDrain: "NONE" }
+  },
+  "frag-mz-11": {
+    mediaType: "audio",
+    mediaKey: "mz-11",
+    cameraId: "MIC-OPS-01",
+    durationSec: 10,
+    locationId: "ops-bridge",
+    transcript: [
+      { timeSec: 0, speaker: "AMBIENT", text: "[Quiet coffee maker drip + radio murmur]" },
+      { timeSec: 3, speaker: "DIRECTOR LIN", text: '"Two dark roasts when the kettle clicks, please."' },
+      { timeSec: 7, speaker: "OMAR (RADIO)", text: '"Copy that. Exterior dock latch locked solid."' }
+    ],
+    investigationMeta: { Zone: "Ops Bridge (Sub-3)", Channel: "Night Shift Log", Time: "02:12:00" }
+  },
+  "frag-mz-12": {
+    mediaType: "image",
+    mediaKey: "mz-12",
+    cameraId: "EVID-PHOTO-12",
+    locationId: "vault-b",
+    annotations: [
+      { id: "mz12-a1", x: 50, y: 48, w: 46, h: 52, label: "Dry chalk-outlined boot prints", note: "Crisp tread marks facing Terminal 04 \u2014 zero wet smears or water residue.", suspicious: true },
+      { id: "mz12-a2", x: 50, y: 88, w: 62, h: 16, label: "Terminal 04 pedestal", note: "Base of the physical override console where the purge key sits." }
+    ],
+    investigationMeta: { Evidence: "Forensic Flash Photo", Surface: "Dry Metal Grating", Zone: "Vault B / Term 04" }
+  },
+  "frag-mz-13": {
+    mediaType: "document",
+    mediaKey: "mz-13",
+    locationId: "security-bay",
+    reportLines: [
+      "FIREWALL PACKET AUDIT // AIR-GAPPED VLAN-04",
+      "--------------------------------------------------",
+      "WINDOW:          23:00:00 -> 04:00:00",
+      "EXT_INGRESS:     0 packets",
+      "EXT_EGRESS:      0 packets",
+      "LOCAL_ORIGINS:   LOCAL_TTY_04 (100%)",
+      "VPN_TUNNELS:     NOT MOUNTED"
+    ],
+    investigationMeta: { Network: "VLAN-04 (Isolated)", ExternalPackets: "0", Origin: "LOCAL_TTY_04" }
+  },
+  "frag-mz-14": {
+    mediaType: "cctv",
+    mediaKey: "mz-14",
+    cameraId: "CAM-STW-01",
+    durationSec: 14,
+    fps: 12,
+    locationId: "security-bay",
+    annotations: [
+      { id: "mz14-a1", x: 50, y: 55, w: 22, h: 42, label: "Security Omar", note: "Officer remains calmly at the upper stairwell gate \u2014 far from Vault B." },
+      { id: "mz14-a2", x: 74, y: 44, w: 22, h: 42, label: "Padlocked gate", note: "Heavy steel stairwell gate verified shut and locked at 02:08:59." }
+    ],
+    investigationMeta: { Camera: "CAM-STW-01", Zone: "Upper Stairwell", Time: "02:08:59" }
+  },
+  "frag-mz-15": {
+    mediaType: "audio",
+    mediaKey: "mz-15",
+    cameraId: "MIC-VB-VENT",
+    durationSec: 9,
+    locationId: "vault-b",
+    transcript: [
+      { timeSec: 1, speaker: "SFX", text: "[Two crisp metallic toggle-key clicks in unison]" },
+      { timeSec: 4, speaker: "CONSOLE", text: "[Deep three-note archive purge confirmation chime]" },
+      { timeSec: 7, speaker: "DR. SATO", text: "[Quiet, muffled exhale near the return vent]" }
+    ],
+    investigationMeta: { Mic: "Vault B Return Vent", Time: "02:14:20", Channel: "48 kHz Raw" }
+  },
+  "frag-mz-16": {
+    mediaType: "document",
+    mediaKey: "mz-16",
+    locationId: "security-bay",
+    reportLines: [
+      "TOOL CRIB SIGN-OUT LOG \u2014 MAINTENANCE BAY",
+      "--------------------------------------------------",
+      "TIME:          01:55:00",
+      "ITEM:          INTERLOCK_BYPASS_WRENCH (#MW-09)",
+      "CHECKED_OUT:   J. KESSLER [L3]",
+      'REASON:        "Scheduled Vault B inspection"',
+      "SUPERVISOR:    [MISSING COUNTERSIGNATURE]"
+    ],
+    investigationMeta: { Item: "Bypass Wrench #MW-09", Countersigned: "NO", Holder: "J. Kessler" }
+  },
+  "frag-mz-17": {
+    mediaType: "cctv",
+    mediaKey: "mz-17",
+    cameraId: "CAM-ATR-ERR",
+    durationSec: 10,
+    fps: 8,
+    locationId: "core-atrium",
+    corruptedFrames: [1, 2, 4, 6, 7, 9],
+    reportLines: [
+      "ALERT // SERVER ATRIUM THERMAL FAULT",
+      "02:10:02  TEMP_SPIKE      82.4 \xB0C [CRITICAL]",
+      "02:10:04  POWER_EVENT     BROWNOUT DETECTED",
+      "02:10:09  AUTO_PURGE      INDEX WIPED"
+    ],
+    investigationMeta: { Node: "ATR-ERR-01", PacketLoss: "48%", Status: "Dropped Frames" }
+  },
+  "frag-mz-18": {
+    mediaType: "sensor",
+    mediaKey: "mz-18",
+    locationId: "security-bay",
+    telemetryUnit: "Hz",
+    telemetryPoints: [
+      { label: "00:01", value: 42, threshold: 50 },
+      { label: "00:03", value: 42, threshold: 50 },
+      { label: "00:04.2", value: 60, threshold: 50 },
+      { label: "00:06", value: 60, threshold: 50 },
+      { label: "00:09", value: 60, threshold: 50 }
+    ],
+    reportLines: [
+      "AUDIO FORENSICS // SPECTRUM ANALYSIS OF MZ-09",
+      "Native intercom floor:   42 Hz (compressor resonance)",
+      "MZ-09 recording floor:   60 Hz (non-native AC hum)",
+      "Hard discontinuity at:   00:04.2 sec (cut/splice mark)"
+    ],
+    investigationMeta: { Target: "MZ-09 Recording", SpliceMark: "00:04.2s", HumShift: "42Hz -> 60Hz" }
+  },
+  "frag-mz-19": {
+    mediaType: "sensor",
+    mediaKey: "mz-19",
+    locationId: "ops-bridge",
+    telemetryUnit: "A",
+    telemetryPoints: [
+      { label: "02:12:40", value: 0.4, threshold: 1.5 },
+      { label: "02:12:55", value: 1.8, threshold: 1.5 },
+      { label: "02:13:05", value: 2.4, threshold: 1.5 },
+      { label: "02:13:39", value: 2.1, threshold: 1.5 },
+      { label: "02:14:22", value: 2.6, threshold: 1.5 }
+    ],
+    reportLines: [
+      "BACKUP BATTERY TELEMETRY \u2014 PANEL VB-04",
+      "02:13:05  CURRENT_DRAW    2.4 A spike (physical override)",
+      "02:13:39  BEACON_DRAW     2.1 A (emergency strobe start)"
+    ],
+    investigationMeta: { Panel: "VB-04 Auxiliary", PeakDraw: "2.6 A", Order: "Override -> Strobe" }
+  },
+  "frag-mz-20": {
+    mediaType: "image",
+    mediaKey: "mz-20",
+    cameraId: "EVID-PHOTO-20",
+    locationId: "vault-b",
+    annotations: [
+      { id: "mz20-a1", x: 38, y: 58, w: 18, h: 20, label: "Blue ink smudge", note: "Matches Dr. Sato\u2019s lab coat pen ink transferred onto torn white backing paper.", suspicious: true },
+      { id: "mz20-a2", x: 64, y: 52, w: 28, h: 22, label: "Broken metallic seal", note: "Freshly torn tamper-evident security foil beneath Server Rack B-04." }
+    ],
+    investigationMeta: { Location: "Under Rack B-04", Residue: "Blue Pen Ink", SealState: "Freshly Torn" }
+  },
+  "frag-mz-21": {
+    mediaType: "document",
+    mediaKey: "mz-21",
+    locationId: "ops-bridge",
+    reportLines: [
+      "NIGHT-SHIFT HANDOVER MEMO (00:30 UTC)",
+      "--------------------------------------------------",
+      "1. Only VAULT B retains an active physical purge key.",
+      "2. Operations Bridge & Substation 2 are READ-ONLY.",
+      "3. Standard night staffing: Lin (Ops), Omar (Gate)."
+    ],
+    investigationMeta: { Author: "Evening Lead", PurgeZone: "Vault B Only" }
+  },
+  "frag-mz-22": {
+    mediaType: "audio",
+    mediaKey: "mz-22",
+    cameraId: "MIC-STW-ECHO",
+    durationSec: 10,
+    locationId: "security-bay",
+    transcript: [
+      { timeSec: 1, speaker: "SFX", text: "[Rapid echoing footsteps moving away from Vault B]" },
+      { timeSec: 4, speaker: "MALE VOICE", text: '"Move\u2014service lift is waiting."' },
+      { timeSec: 6, speaker: "MALE VOICE", text: '"Drop the fake pump tape on node nine."' }
+    ],
+    investigationMeta: { Mic: "Service Lift Stairwell", Time: "02:15:11", Source: "Echo Capture" }
+  },
+  // === THE MISSING HOUR (Procedural forensic visuals for every key evidence type) ===
+  "frag-mh-01": { mediaType: "document", mediaKey: "mh-01", locationId: "vault-b", reportLines: ["TIMING SYNC CHAMBER // NTP KILL LOG", "01:02:11  NTP_BUS    MANUAL_HOLD", "01:14:09  DOORS_BC   HOLD_OPEN (+12m)"] },
+  "frag-mh-02": { mediaType: "image", mediaKey: "mh-clock", cameraId: "POLAROID-02", locationId: "core-atrium", annotations: [{ id: "mh02-a1", x: 30, y: 50, label: "Analog clock: 01:27", note: "Mechanical pendulum shows true elapsed time." }, { id: "mh02-a2", x: 70, y: 50, label: "Digital display: 02:00", note: "Frozen digital read-out skips sixty minutes.", suspicious: true }] },
+  "frag-mh-03": { mediaType: "audio", mediaKey: "mh-03", durationSec: 10, locationId: "security-bay", transcript: [{ timeSec: 1, speaker: "SFX", text: "[Heavy aluminum case wheels rolling]" }, { timeSec: 5, speaker: "W. CHEN", text: '"Put the dummy reel back before NTP wakes."' }] },
+  "frag-mh-04": { mediaType: "document", mediaKey: "mh-04", locationId: "security-bay", reportLines: ["DOOR WEDGE SENSOR LOG", "01:14:09  DOOR_B   FORCED_HOLD_OPEN", "01:14:11  DOOR_C   FORCED_HOLD_OPEN"] },
+  "frag-mh-05": { mediaType: "image", mediaKey: "mh-ribbon", cameraId: "PRINTER-05", locationId: "security-bay", annotations: [{ id: "mh05-a1", x: 50, y: 50, label: "Dual entry ribbon", note: "E. VANCE + W. CHEN logged at 01:01:05.", suspicious: true }] },
+  "frag-mh-06": { mediaType: "document", mediaKey: "mh-06", locationId: "ops-bridge", reportLines: ["CHRONOS SYSTEMS VENDOR BULLETIN", "Max drift error in firmware v3.4: 0.8 seconds.", "A 60-minute jump is mathematically impossible."] },
+  "frag-mh-08": { mediaType: "document", mediaKey: "mh-08", locationId: "ops-bridge", corruptedFrames: [2, 3], reportLines: ["[UNSIGNED] FIRMWARE BUG ADVISORY", "Blames leap-second overflow on Chronos v3.4.", "NO GPG SIGNATURE // LOCAL WORDPAD TEMPLATE"] },
+  "frag-mh-10": { mediaType: "sensor", mediaKey: "mh-10", locationId: "ops-bridge", telemetryUnit: "Kp", telemetryPoints: [{ label: "00:30", value: 1, threshold: 5 }, { label: "01:00", value: 1, threshold: 5 }, { label: "01:30", value: 1, threshold: 5 }, { label: "02:00", value: 1, threshold: 5 }] },
+  "frag-mh-19": { mediaType: "image", mediaKey: "mh-whiteboard", cameraId: "EVID-WB-19", locationId: "vault-b", annotations: [{ id: "mh19-a1", x: 52, y: 48, label: "Smudged checklist", note: '"1. Kill NTP  2. Wedge doors  3. Swap 07"', suspicious: true }] },
+  // === ROOM 404 (Procedural forensic visuals for floorplans, notes, and logs) ===
+  "frag-r4-01": { mediaType: "image", mediaKey: "r4-floorplan", cameraId: "LIDAR-404", locationId: "vault-b", annotations: [{ id: "r401-a1", x: 76, y: 52, w: 22, h: 64, label: "24 sq m hidden void", note: "Interior scan ends 4.8m short of the concrete slab exterior.", suspicious: true }] },
+  "frag-r4-02": { mediaType: "document", mediaKey: "r4-02", locationId: "security-bay", reportLines: ["BADGE ISSUANCE AUDIT", "PRINTER: ALVAREZ_DESK_01", "BADGE:   #404-HALE", "ISSUED:  +14 DAYS AFTER HR ALIAS"] },
+  "frag-r4-04": { mediaType: "document", mediaKey: "r4-04", locationId: "ops-bridge", reportLines: ["HR PAYROLL AUDIT", "USER:    O_MERCER", 'ACTION:  CREATE_EMPLOYEE "R. Hale"', "PHOTO:   [BLANK]  CONTACTS: [NONE]"] },
+  "frag-r4-07": { mediaType: "image", mediaKey: "r4-blueprint", cameraId: "DOC-404-ERR", locationId: "security-bay", corruptedFrames: [1, 4], annotations: [{ id: "r407-a1", x: 55, y: 52, label: "Stamp mismatch", note: "Stamped 2021 demolition, yet city permit registry has zero record.", suspicious: true }] },
+  "frag-r4-08": { mediaType: "audio", mediaKey: "r4-08", durationSec: 11, locationId: "ops-bridge", transcript: [{ timeSec: 2, speaker: "O. MERCER", text: '"Keep Hale on payroll until we finish boxing the restricted reels behind the Annex wall."' }] },
+  "frag-r4-10": { mediaType: "sensor", mediaKey: "r4-10", locationId: "ops-bridge", telemetryUnit: "ppm", telemetryPoints: [{ label: "Day 1", value: 12, threshold: 50 }, { label: "Day 30", value: 11, threshold: 50 }, { label: "Day 60", value: 13, threshold: 50 }, { label: "Day 90", value: 12, threshold: 50 }] },
+  "frag-r4-12": { mediaType: "audio", mediaKey: "r4-12", durationSec: 8, locationId: "vault-b", transcript: [{ timeSec: 1, speaker: "SFX", text: "[Dull thud on solid outer wall]" }, { timeSec: 4, speaker: "SFX", text: "[Sharp hollow knock behind Sector 4 Annex drywall]" }] },
+  "frag-r4-19": { mediaType: "image", mediaKey: "r4-notepad", cameraId: "EVID-NOTE-19", locationId: "ops-bridge", annotations: [{ id: "r419-a1", x: 50, y: 50, label: "Torn checklist", note: '"1) Seed Hale in HR  2) Print badge  3) Put up Annex drywall."', suspicious: true }] }
+};
+
 // src/shared/scenarios.ts
-var SCENARIOS = [
+var RAW_SCENARIOS = [
   {
     id: "scen-memory-zero",
     slug: "memory-zero",
@@ -976,6 +1564,24 @@ var SCENARIOS = [
     ]
   }
 ];
+var SCENARIOS = RAW_SCENARIOS.map((scen) => ({
+  ...scen,
+  characters: scen.characters ?? SCENARIO_CHARACTERS[scen.slug] ?? [],
+  fragments: scen.fragments.map((frag) => {
+    const media = frag.media ?? FRAGMENT_MEDIA[frag.id];
+    if (media) return { ...frag, media };
+    const fallbackType = frag.type === "audio" ? "audio" : frag.type === "visual" ? "image" : "document";
+    return {
+      ...frag,
+      media: {
+        mediaType: fallbackType,
+        mediaKey: frag.id.replace("frag-", ""),
+        locationId: "core-atrium",
+        reportLines: [frag.title.toUpperCase(), "----------------------------------------", frag.content]
+      }
+    };
+  })
+}));
 function getScenarioBySlug(slug) {
   return SCENARIOS.find((s) => s.slug === slug) ?? SCENARIOS[0];
 }
@@ -1151,7 +1757,8 @@ function setupRound(state, scenario, now, seed) {
       sourceByUser: { [ownerId]: "dealt" },
       hiddenByDistortion: false,
       isEcho: false,
-      isShifted: false
+      isShifted: false,
+      media: frag.media ? structuredClone(frag.media) : void 0
     });
   };
   if (state.settings.distribution === "normal") {
@@ -1254,7 +1861,11 @@ function triggerDistortion(state, scenario, now, seed) {
         sourceByUser: { [echoOwner]: "echo" },
         hiddenByDistortion: false,
         isEcho: true,
-        isShifted: false
+        isShifted: false,
+        media: source.media ? {
+          ...structuredClone(source.media),
+          corruptedFrames: source.media.corruptedFrames ?? [2, 5, 7]
+        } : void 0
       });
       affectedInstanceId = echoId;
       privateDetailsByUser[echoOwner] = `An echo copy of "${source.title}" materialized in your archive shard.`;
@@ -1771,7 +2382,8 @@ function viewFor(state, viewerUserId, serverNow) {
       shared: f.shared,
       hiddenByDistortion: hidden,
       obstructedReason: obstructed ? "BLACKOUT" : hidden ? "FORGOTTEN_FACE" : void 0,
-      verificationVerdict: viewer?.verifiedInstances[f.instanceId]
+      verificationVerdict: viewer?.verifiedInstances[f.instanceId],
+      media: hidden || obstructed ? void 0 : f.media
     };
   };
   const myFragments = state.fragments.filter((f) => f.ownerIds.includes(viewerUserId)).map(toFragmentView);
@@ -1847,7 +2459,8 @@ function viewFor(state, viewerUserId, serverNow) {
       subtitle: scenario.subtitle,
       briefing: scenario.briefing,
       difficulty: scenario.difficulty,
-      options: scenario.options
+      options: scenario.options,
+      characters: scenario.characters ?? []
     } : null,
     players: state.players.map((p) => ({
       userId: p.userId,
@@ -2246,6 +2859,9 @@ function checkRateLimit(key, maxRequests, windowMs) {
   rateLimits.set(key, kept);
   return true;
 }
+function isGuestId(userId) {
+  return userId.startsWith("gst-");
+}
 function toPublicUser(user) {
   return {
     id: user.id,
@@ -2253,6 +2869,7 @@ function toPublicUser(user) {
     displayName: user.displayName,
     avatarColor: user.avatarColor,
     verifiedAt: user.verifiedAt,
+    ..."isGuest" in user && user.isGuest || isGuestId(user.id) ? { isGuest: true } : {},
     stats: {
       played: user.stats.played,
       wins: user.stats.wins,
@@ -2261,6 +2878,7 @@ function toPublicUser(user) {
   };
 }
 async function getUserById(id) {
+  if (isGuestId(id)) return usersById.get(id) ?? null;
   if (isDatabaseReady()) return dbFindUserById(id);
   return usersById.get(id) ?? null;
 }
@@ -2274,7 +2892,7 @@ async function createSession(userId) {
   const rawToken = crypto.randomBytes(32).toString("base64url");
   const tokenHash = hashToken(rawToken);
   const expiresAt = Date.now() + SESSION_TTL_MS;
-  if (isDatabaseReady()) {
+  if (isDatabaseReady() && !isGuestId(userId)) {
     await dbInsertSession(tokenHash, userId, expiresAt);
   } else {
     sessionsByHash.set(tokenHash, { tokenHash, userId, expiresAt });
@@ -2284,16 +2902,19 @@ async function createSession(userId) {
 async function getUserFromToken(rawToken) {
   if (!rawToken) return null;
   const tokenHash = hashToken(rawToken);
+  const memSess = sessionsByHash.get(tokenHash);
+  if (memSess) {
+    if (memSess.expiresAt < Date.now()) {
+      sessionsByHash.delete(memSess.tokenHash);
+      if (isGuestId(memSess.userId)) usersById.delete(memSess.userId);
+      return null;
+    }
+    return usersById.get(memSess.userId) ?? null;
+  }
   if (isDatabaseReady()) {
     return dbFindUserBySessionHash(tokenHash);
   }
-  const sess = sessionsByHash.get(tokenHash);
-  if (!sess) return null;
-  if (sess.expiresAt < Date.now()) {
-    sessionsByHash.delete(sess.tokenHash);
-    return null;
-  }
-  return usersById.get(sess.userId) ?? null;
+  return null;
 }
 function extractRequestToken(req) {
   const authHeader = req.headers.authorization;
@@ -2455,6 +3076,10 @@ var LoginSchema = z2.object({
   email: z2.string().trim().email().max(120),
   password: z2.string().min(1).max(128)
 });
+var GuestSchema = z2.object({
+  displayName: z2.string().trim().min(2).max(28).optional(),
+  avatarColor: z2.string().regex(/^#[0-9a-fA-F]{6}$/).optional()
+});
 var ProfilePatchSchema = z2.object({
   displayName: z2.string().trim().min(2).max(28).optional(),
   avatarColor: z2.string().regex(/^#[0-9a-fA-F]{6}$/).optional()
@@ -2568,15 +3193,62 @@ app.post("/api/auth/login", async (req, res) => {
     return res.status(500).json({ error: "Unable to sign in right now." });
   }
 });
+app.post("/api/auth/guest", async (req, res) => {
+  const ip = req.ip ?? "local";
+  if (!checkRateLimit(`guest:${ip}`, 30, 6e4)) {
+    return res.status(429).json({ error: "Too many guest sessions created. Please wait." });
+  }
+  const parsed = GuestSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid guest nickname." });
+  }
+  try {
+    const id = `gst-${crypto.randomUUID()}`;
+    const suffix = crypto.randomInt(1e3, 9999);
+    const cleanedName = parsed.data.displayName ? sanitizeText(parsed.data.displayName) : "";
+    const displayName = cleanedName.length >= 2 ? cleanedName : `Guest ${suffix}`;
+    const color = parsed.data.avatarColor ?? AVATAR_COLORS[crypto.randomInt(0, AVATAR_COLORS.length)];
+    const guestUser = {
+      id,
+      email: `guest-${suffix}@temporary.local`,
+      displayName,
+      passwordHash: "",
+      avatarColor: color,
+      verifiedAt: Date.now(),
+      isGuest: true,
+      stats: {
+        played: 0,
+        wins: 0,
+        winsByRole: { investigator: 0, archivist: 0, corrupted: 0 }
+      },
+      createdAt: Date.now()
+    };
+    usersById.set(id, guestUser);
+    const { rawToken, expiresAt } = await createSession(id);
+    res.cookie(SESSION_COOKIE, rawToken, getSessionCookieOptions(req, expiresAt));
+    return res.status(201).json({
+      token: rawToken,
+      user: toPublicUser(guestUser)
+    });
+  } catch (err) {
+    console.error("[auth/guest] error:", err.message);
+    return res.status(500).json({ error: "Unable to start guest session right now." });
+  }
+});
 app.post("/api/auth/logout", async (req, res) => {
   try {
     const raw = extractRequestToken(req);
     if (raw) {
       const tokenHash = hashToken(raw);
-      if (isDatabaseReady()) {
-        await dbDeleteSession(tokenHash);
-      } else {
+      const memSess = sessionsByHash.get(tokenHash);
+      if (memSess) {
         sessionsByHash.delete(tokenHash);
+        if (isGuestId(memSess.userId)) {
+          const stillActive = Array.from(sessionsByHash.values()).some((s) => s.userId === memSess.userId);
+          if (!stillActive) usersById.delete(memSess.userId);
+        }
+      } else if (isDatabaseReady()) {
+        await dbDeleteSession(tokenHash);
       }
     }
   } catch (err) {
@@ -2599,6 +3271,7 @@ app.get("/api/matches", async (req, res) => {
   try {
     const user = await getUserFromToken(extractRequestToken(req));
     if (!user) return res.status(401).json({ error: "Not signed in." });
+    if (isGuestId(user.id)) return res.json({ matches: [] });
     if (isDatabaseReady()) {
       const matches2 = await dbGetMatchesForUser(user.id, 20);
       return res.json({ matches: matches2 });
@@ -2621,7 +3294,7 @@ app.patch("/api/auth/profile", async (req, res) => {
     const nextName = parsed.data.displayName ? sanitizeText(parsed.data.displayName) : void 0;
     const nextColor = parsed.data.avatarColor;
     let updated = user;
-    if (isDatabaseReady()) {
+    if (isDatabaseReady() && !isGuestId(user.id)) {
       updated = await dbUpdateUserProfile(user.id, { displayName: nextName, avatarColor: nextColor });
     } else {
       if (nextName) user.displayName = nextName;
@@ -2779,19 +3452,32 @@ function recordStatsIfResults(room) {
     };
   });
   if (isDatabaseReady()) {
-    void dbRecordMatchResult({
-      id: roundKey,
-      roomCode: room.roomCode,
-      scenarioSlug: room.scenarioSlug ?? room.settings.scenarioSlug,
-      round: room.round,
-      winner: winnersTeam,
-      teamScore: room.results.teamScore,
-      requiredScore: room.results.requiredScore,
-      players: participants,
-      createdAt
-    }).catch((err) => {
-      console.error("[db] Failed to record match result:", err.message);
-    });
+    const persistedPlayers = participants.filter((p) => !isGuestId(p.userId));
+    for (const gp of participants.filter((p) => isGuestId(p.userId))) {
+      const gu = usersById.get(gp.userId);
+      if (gu) {
+        gu.stats.played += 1;
+        if (gp.won) {
+          gu.stats.wins += 1;
+          gu.stats.winsByRole[gp.role] += 1;
+        }
+      }
+    }
+    if (persistedPlayers.length > 0) {
+      void dbRecordMatchResult({
+        id: roundKey,
+        roomCode: room.roomCode,
+        scenarioSlug: room.scenarioSlug ?? room.settings.scenarioSlug,
+        round: room.round,
+        winner: winnersTeam,
+        teamScore: room.results.teamScore,
+        requiredScore: room.results.requiredScore,
+        players: persistedPlayers,
+        createdAt
+      }).catch((err) => {
+        console.error("[db] Failed to record match result:", err.message);
+      });
+    }
     return;
   }
   for (const p of participants) {

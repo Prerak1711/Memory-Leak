@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { ArchiveScene, type SceneFragmentInput } from './components/ArchiveScene';
 import { LobbyView } from './components/LobbyView';
@@ -6,6 +6,8 @@ import { MatchHUD } from './components/MatchHUD';
 import { Modals } from './components/Modals';
 import { useAppStore } from './lib/store';
 import { audioManager } from './lib/audio';
+import { resolveEvidenceImageUrl } from './lib/evidenceMedia';
+import type { InvestigationLocationId } from './shared/types';
 
 export function App() {
   const {
@@ -21,23 +23,40 @@ export function App() {
     dismissToast,
     continueAsGuest,
     pushToast,
+    voiceParticipants,
   } = useAppStore();
+
+  const [activeLocation, setActiveLocation] = useState<InvestigationLocationId>('core-atrium');
+  const [hoverPrompt, setHoverPrompt] = useState<string | null>(null);
 
   useEffect(() => {
     bootstrap();
   }, [bootstrap]);
+
+  const speakingUserIds = useMemo(
+    () =>
+      Object.entries(voiceParticipants)
+        .filter(([, p]) => p.speaking)
+        .map(([uid]) => uid),
+    [voiceParticipants]
+  );
 
   const sceneFragments: SceneFragmentInput[] = useMemo(() => {
     if (!gameView) return [];
     const seen = new Map<string, SceneFragmentInput>();
     for (const f of [...gameView.myFragments, ...gameView.sharedFragments]) {
       if (!seen.has(f.instanceId)) {
+        const obscured = f.hiddenByDistortion || Boolean(f.obstructedReason);
         seen.set(f.instanceId, {
           instanceId: f.instanceId,
           title: f.title,
+          key: f.key,
           type: f.type,
+          mediaType: f.media?.mediaType,
+          cameraId: f.media?.cameraId,
+          imageUrl: obscured ? null : resolveEvidenceImageUrl(f.media?.mediaKey, f.media?.mediaUrl),
           shared: f.shared,
-          obscured: f.hiddenByDistortion || Boolean(f.obstructedReason),
+          obscured,
         });
       }
     }
@@ -85,6 +104,8 @@ export function App() {
         players={gameView?.players ?? []}
         fragments={sceneFragments}
         selectedFragmentId={selectedFragmentId}
+        activeLocation={activeLocation}
+        speakingUserIds={speakingUserIds}
         distortionActive={Boolean(gameView?.phase === 'distortion')}
         quality={quality}
         reducedMotion={reducedMotion}
@@ -94,6 +115,8 @@ export function App() {
             setSelectedFragmentId(id);
           }
         }}
+        onSelectLocation={(loc) => setActiveLocation(loc)}
+        onHoverPrompt={setHoverPrompt}
       />
 
       {/* Main Menu Overlay */}
@@ -193,7 +216,16 @@ export function App() {
       {gameView && gameView.phase === 'lobby' && <LobbyView />}
 
       {/* Active Match HUD */}
-      {gameView && gameView.phase !== 'lobby' && <MatchHUD />}
+      {gameView && gameView.phase !== 'lobby' && (
+        <MatchHUD
+          activeLocation={activeLocation}
+          onSelectLocation={(loc) => {
+            setActiveLocation(loc);
+            setSelectedFragmentId(null);
+          }}
+          hoverPrompt={hoverPrompt}
+        />
+      )}
 
       {/* Modals */}
       <Modals />

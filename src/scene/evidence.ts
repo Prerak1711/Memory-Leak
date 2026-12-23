@@ -1,12 +1,16 @@
 import * as THREE from 'three';
-import type { EvidenceType } from '@/shared/types';
+import type { EvidenceType, MediaType } from '@/shared/types';
 import type { ArchiveTextureLibrary } from './textures';
+import { preloadEvidenceImage } from '@/lib/evidenceMedia';
 
 export interface SceneEvidenceItem {
   instanceId: string;
   title: string;
   key?: string;
   type: EvidenceType;
+  mediaType?: MediaType;
+  imageUrl?: string | null;
+  cameraId?: string;
   shared: boolean;
   obscured: boolean;
 }
@@ -64,7 +68,7 @@ function accentForType(type: EvidenceType, obscured: boolean): string {
 /**
  * High-resolution editorial forensic glass data-slate texture (no chunky neon borders!)
  */
-function drawEvidenceCard(canvas: HTMLCanvasElement, item: SceneEvidenceItem): void {
+function drawEvidenceCard(canvas: HTMLCanvasElement, item: SceneEvidenceItem, loadedImg?: HTMLImageElement | null): void {
   const ctx = canvas.getContext('2d')!;
   const w = canvas.width;
   const h = canvas.height;
@@ -169,27 +173,60 @@ function drawEvidenceCard(canvas: HTMLCanvasElement, item: SceneEvidenceItem): v
     ctx.moveTo(vpX + vpW - 70, vpY + 60);
     ctx.lineTo(vpX + 70, vpY + vpH - 60);
     ctx.stroke();
-  } else if (item.type === 'visual') {
-    const cx = vpX + vpW / 2;
-    const cy = vpY + vpH / 2;
+  } else if (loadedImg && loadedImg.complete && loadedImg.naturalWidth > 0) {
+    // Draw real forensic photograph / CCTV frame / procedural scene with aspect-cover crop
+    const imgRatio = loadedImg.naturalWidth / Math.max(1, loadedImg.naturalHeight);
+    const vpRatio = vpW / vpH;
+    let sx = 0;
+    let sy = 0;
+    let sw = loadedImg.naturalWidth;
+    let sh = loadedImg.naturalHeight;
+    if (imgRatio > vpRatio) {
+      sw = sh * vpRatio;
+      sx = (loadedImg.naturalWidth - sw) / 2;
+    } else {
+      sh = sw / vpRatio;
+      sy = (loadedImg.naturalHeight - sh) / 2;
+    }
+    ctx.drawImage(loadedImg, sx, sy, sw, sh, vpX, vpY, vpW, vpH);
+    ctx.fillStyle = 'rgba(0,0,0,0.52)';
+    ctx.fillRect(vpX, vpY, vpW, 34);
+    ctx.fillStyle = accent;
+    ctx.font = 'bold 17px monospace';
+    ctx.fillText(item.cameraId ? `${item.cameraId} // FORENSIC STILL` : 'ARCHIVE MEDIA // VERIFIED FRAME', vpX + 14, vpY + 23);
+  } else if (item.mediaType === 'sensor') {
+    const pts = [0.62, 0.64, 0.62, 0.63, 0.62, 0.63, 0.62];
+    ctx.strokeStyle = 'rgba(245,158,11,0.7)';
+    ctx.setLineDash([8, 6]);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(vpX + 24, vpY + 78);
+    ctx.lineTo(vpX + vpW - 24, vpY + 78);
+    ctx.stroke();
+    ctx.setLineDash([]);
     ctx.strokeStyle = accent;
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.arc(cx, cy, 78, 0, Math.PI * 2);
+    pts.forEach((p, idx) => {
+      const px = vpX + 28 + (idx / (pts.length - 1)) * (vpW - 56);
+      const py = vpY + vpH - p * (vpH - 40);
+      if (idx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
     ctx.stroke();
-    ctx.strokeStyle = 'rgba(34,211,238,0.4)';
-    ctx.beginPath();
-    ctx.arc(cx, cy, 42, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(cx - 115, cy);
-    ctx.lineTo(cx + 115, cy);
-    ctx.moveTo(cx, cy - 100);
-    ctx.lineTo(cx, cy + 100);
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(34,211,238,0.75)';
+    ctx.fillStyle = accent;
     ctx.font = '18px monospace';
-    ctx.fillText('CAM-04 // THERMAL LOCK', vpX + 18, vpY + 32);
+    ctx.fillText('TELEMETRY BUS // STEADY', vpX + 18, vpY + 32);
+  } else if (item.type === 'visual') {
+    // Sleek minimal schematic fallback while real image finishes loading
+    ctx.fillStyle = '#0b1526';
+    ctx.fillRect(vpX, vpY, vpW, vpH);
+    ctx.strokeStyle = 'rgba(34,211,238,0.35)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(vpX + 28, vpY + 46, vpW - 56, vpH - 76);
+    ctx.fillStyle = 'rgba(34,211,238,0.85)';
+    ctx.font = '18px monospace';
+    ctx.fillText(item.cameraId ? `${item.cameraId} // LOADING FRAME` : 'OPTICAL FEED // ACQUIRING', vpX + 18, vpY + 32);
   } else if (item.type === 'audio') {
     ctx.fillStyle = accent;
     for (let x = vpX + 26; x < vpX + vpW - 26; x += 14) {
@@ -198,19 +235,29 @@ function drawEvidenceCard(canvas: HTMLCanvasElement, item: SceneEvidenceItem): v
     }
     ctx.fillStyle = 'rgba(52,211,153,0.75)';
     ctx.font = '18px monospace';
-    ctx.fillText('CH-02 // 48kHz INTERCOM', vpX + 18, vpY + 32);
+    ctx.fillText(item.cameraId ? `${item.cameraId} // 48kHz AUDIO` : 'CH-02 // 48kHz INTERCOM', vpX + 18, vpY + 32);
   } else if (item.type === 'written') {
-    ctx.fillStyle = 'rgba(245,158,11,0.55)';
-    ctx.font = '19px monospace';
+    ctx.fillStyle = '#e7e2d5';
+    ctx.fillRect(vpX + 18, vpY + 18, vpW - 36, vpH - 36);
+    ctx.fillStyle = '#1e293b';
+    ctx.font = 'bold 17px monospace';
+    ctx.fillText(`EXHIBIT // ${item.key ?? item.instanceId.toUpperCase()}`, vpX + 34, vpY + 54);
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(vpX + 34, vpY + 68);
+    ctx.lineTo(vpX + vpW - 34, vpY + 68);
+    ctx.stroke();
+    ctx.fillStyle = '#334155';
+    ctx.font = '16px monospace';
     const lines = [
-      '> 02:14:07 AUTH_OVERRIDE',
-      '> KEY: SUB-04 / ADMIN',
-      '> DOOR: VAULT_B_LOCK',
-      '> STATUS: SEAL BREACHED',
-      '> TRACE: [FRAGMENTED]',
-      '> HASH: 0x4F2A...9C10',
+      '02:09:42  BADGE_AUTH   L4 / L3',
+      '02:12:55  LOCAL_TTY_04 OVERRIDE',
+      '02:13:39  STROBE_BUS   ACTIVE',
+      '02:14:22  PURGE_KEY    CONFIRMED',
+      'INGRESS:  OFFLINE (AIR-GAPPED)',
     ];
-    lines.forEach((ln, i) => ctx.fillText(ln, vpX + 22, vpY + 62 + i * 36));
+    lines.forEach((ln, i) => ctx.fillText(ln, vpX + 34, vpY + 106 + i * 32));
   } else {
     ctx.fillStyle = 'rgba(244,63,94,0.68)';
     for (let i = 0; i < 10; i++) {
@@ -445,7 +492,7 @@ export function buildEvidenceAndTable(tex: ArchiveTextureLibrary): EvidenceAndTa
     }
 
     items.forEach((item, idx) => {
-      const sig = `${item.title}|${item.type}|${item.shared}|${item.obscured}`;
+      const sig = `${item.title}|${item.type}|${item.shared}|${item.obscured}|${item.imageUrl ?? ''}`;
       const existing = shardMap.get(item.instanceId);
       const count = Math.max(1, items.length);
       const spreadAngle = count === 1 ? Math.PI / 2 : (idx / (count - 1) - 0.5) * Math.PI * 1.18 + Math.PI / 2;
@@ -455,7 +502,13 @@ export function buildEvidenceAndTable(tex: ArchiveTextureLibrary): EvidenceAndTa
         if (existing.signature !== sig) {
           existing.signature = sig;
           const canvas = existing.screenTex.image as HTMLCanvasElement;
-          drawEvidenceCard(canvas, item);
+          const img = item.imageUrl && !item.obscured
+            ? preloadEvidenceImage(item.imageUrl, (loaded) => {
+                drawEvidenceCard(canvas, item, loaded);
+                existing.screenTex.needsUpdate = true;
+              })
+            : null;
+          drawEvidenceCard(canvas, item, img);
           existing.screenTex.needsUpdate = true;
         }
         return;
@@ -499,9 +552,15 @@ export function buildEvidenceAndTable(tex: ArchiveTextureLibrary): EvidenceAndTa
       const canvas = document.createElement('canvas');
       canvas.width = 512;
       canvas.height = 680;
-      drawEvidenceCard(canvas, item);
       const screenTex = new THREE.CanvasTexture(canvas);
       screenTex.colorSpace = THREE.SRGBColorSpace;
+      const img = item.imageUrl && !item.obscured
+        ? preloadEvidenceImage(item.imageUrl, (loaded) => {
+            drawEvidenceCard(canvas, item, loaded);
+            screenTex.needsUpdate = true;
+          })
+        : null;
+      drawEvidenceCard(canvas, item, img);
       const faceMat = new THREE.MeshBasicMaterial({ map: screenTex });
       const front = new THREE.Mesh(faceGeo, faceMat);
       front.position.z = 0.024;

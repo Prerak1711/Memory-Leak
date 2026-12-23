@@ -14,6 +14,67 @@ export type GamePhase =
 
 export type EvidenceType = 'visual' | 'audio' | 'written' | 'corrupted';
 
+export type MediaType = 'image' | 'cctv' | 'audio' | 'document' | 'sensor';
+
+export type InvestigationLocationId =
+  | 'core-atrium'
+  | 'vault-b'
+  | 'security-bay'
+  | 'ops-bridge';
+
+export interface EvidenceAnnotation {
+  id: string;
+  x: number; // percent 0-100
+  y: number; // percent 0-100
+  w?: number;
+  h?: number;
+  label: string;
+  note: string;
+  suspicious?: boolean;
+}
+
+export interface TranscriptLine {
+  timeSec: number;
+  speaker: string;
+  text: string;
+}
+
+export interface TelemetryPoint {
+  label: string;
+  value: number;
+  threshold?: number;
+}
+
+export interface EvidenceMedia {
+  mediaType: MediaType;
+  mediaKey?: string;
+  mediaUrl?: string;
+  thumbnailUrl?: string;
+  cameraId?: string;
+  durationSec?: number;
+  fps?: number;
+  locationId?: InvestigationLocationId;
+  annotations?: EvidenceAnnotation[];
+  transcript?: TranscriptLine[];
+  reportLines?: string[];
+  telemetryUnit?: string;
+  telemetryPoints?: TelemetryPoint[];
+  corruptedFrames?: number[];
+  investigationMeta?: Record<string, string>;
+}
+
+export interface CharacterDossier {
+  id: string;
+  name: string;
+  roleTitle: string;
+  clearance: string;
+  accentColor: string;
+  locationId: InvestigationLocationId;
+  alibi: string;
+  bio: string;
+  dialogue: Array<{ prompt: string; answer: string }>;
+}
+
 export type Authenticity = 'authentic' | 'altered';
 
 export type VerificationVerdict = 'AUTHENTIC' | 'ALTERED' | 'INCONCLUSIVE';
@@ -116,6 +177,7 @@ export interface ScenarioFragment {
   contradictsKey?: string;
   echoVariantContent?: string;
   echoVariantTimestamp?: string;
+  media?: EvidenceMedia;
 }
 
 export interface ScenarioTruth {
@@ -147,6 +209,7 @@ export interface ScenarioDefinition {
   options: ScenarioOptions;
   fragments: ScenarioFragment[];
   allowedDistortions: DistortionKind[];
+  characters?: CharacterDossier[];
   objectives: {
     investigator: string;
     archivist: string;
@@ -168,6 +231,7 @@ export interface FragmentView {
   hiddenByDistortion: boolean;
   obstructedReason?: string;
   verificationVerdict?: VerificationVerdict;
+  media?: EvidenceMedia;
 }
 
 export interface PlayerSummaryView {
@@ -284,6 +348,7 @@ export interface GameView {
     briefing: string;
     difficulty: string;
     options: ScenarioOptions;
+    characters?: CharacterDossier[];
   } | null;
   players: PlayerSummaryView[];
   me: {

@@ -1,6 +1,7 @@
 import type { ScenarioDefinition, ReconstructionSlot } from './types';
+import { FRAGMENT_MEDIA, SCENARIO_CHARACTERS } from './scenarioMedia';
 
-export const SCENARIOS: ScenarioDefinition[] = [
+const RAW_SCENARIOS: ScenarioDefinition[] = [
   {
     id: 'scen-memory-zero',
     slug: 'memory-zero',
@@ -878,6 +879,26 @@ export const SCENARIOS: ScenarioDefinition[] = [
     ],
   },
 ];
+
+export const SCENARIOS: ScenarioDefinition[] = RAW_SCENARIOS.map((scen) => ({
+  ...scen,
+  characters: scen.characters ?? SCENARIO_CHARACTERS[scen.slug] ?? [],
+  fragments: scen.fragments.map((frag) => {
+    const media = frag.media ?? FRAGMENT_MEDIA[frag.id];
+    if (media) return { ...frag, media };
+    const fallbackType =
+      frag.type === 'audio' ? 'audio' : frag.type === 'visual' ? 'image' : 'document';
+    return {
+      ...frag,
+      media: {
+        mediaType: fallbackType,
+        mediaKey: frag.id.replace('frag-', ''),
+        locationId: 'core-atrium',
+        reportLines: [frag.title.toUpperCase(), '----------------------------------------', frag.content],
+      },
+    };
+  }),
+}));
 
 export function getScenarioBySlug(slug: string): ScenarioDefinition {
   return SCENARIOS.find((s) => s.slug === slug) ?? SCENARIOS[0];
