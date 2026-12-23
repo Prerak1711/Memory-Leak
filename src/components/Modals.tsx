@@ -14,6 +14,7 @@ export const Modals: React.FC = () => {
     fetchPublicRooms,
     register,
     login,
+    continueAsGuest,
     logout,
     updateProfile,
     createRoom,
@@ -32,6 +33,7 @@ export const Modals: React.FC = () => {
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [guestName, setGuestName] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   // Create room form
@@ -76,6 +78,14 @@ export const Modals: React.FC = () => {
       authMode === 'register'
         ? await register(email, displayName, password)
         : await login(email, password);
+    setSubmitting(false);
+    if (err) setAuthError(err);
+  };
+
+  const handleGuestContinue = async () => {
+    setSubmitting(true);
+    setAuthError(null);
+    const err = await continueAsGuest(guestName || undefined);
     setSubmitting(false);
     if (err) setAuthError(err);
   };
@@ -208,6 +218,29 @@ export const Modals: React.FC = () => {
                 {submitting ? 'Please wait…' : authMode === 'register' ? 'Create Account' : 'Sign In'}
               </button>
             </form>
+
+            <div className="mt-5 border-t border-slate-800 pt-4">
+              <p className="mb-2 text-xs text-slate-400">
+                Want to jump right in? Play immediately with a temporary guest account.
+              </p>
+              <div className="flex gap-2">
+                <input
+                  maxLength={28}
+                  value={guestName}
+                  onChange={(e) => setGuestName(e.target.value)}
+                  placeholder="Optional nickname"
+                  className="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={handleGuestContinue}
+                  className="shrink-0 rounded-md border border-cyan-500/60 bg-cyan-500/15 px-4 py-2 text-sm font-medium text-cyan-200 transition-colors hover:bg-cyan-500/25 disabled:opacity-60"
+                >
+                  Continue as Guest
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
@@ -399,8 +432,12 @@ export const Modals: React.FC = () => {
         {activeModal === 'profile' && user && (
           <div className="space-y-5">
             <div>
-              <h2 className="font-display text-2xl font-semibold tracking-wide text-slate-100">Profile</h2>
-              <p className="mt-1 text-xs text-slate-400">{user.email}</p>
+              <h2 className="font-display text-2xl font-semibold tracking-wide text-slate-100">
+                {user.isGuest ? 'Guest Profile' : 'Profile'}
+              </h2>
+              <p className="mt-1 text-xs text-slate-400">
+                {user.isGuest ? 'Temporary guest session — progress resets when you sign out.' : user.email}
+              </p>
             </div>
 
             <div className="grid grid-cols-3 gap-4 border-y border-slate-800 py-3 text-center">

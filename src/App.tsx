@@ -19,6 +19,8 @@ export function App() {
     reducedMotion,
     toasts,
     dismissToast,
+    continueAsGuest,
+    pushToast,
   } = useAppStore();
 
   useEffect(() => {
@@ -42,22 +44,28 @@ export function App() {
     return Array.from(seen.values());
   }, [gameView]);
 
-  const handleMenuAction = (action: 'enter' | 'create' | 'join' | 'how-to-play' | 'profile' | 'settings') => {
+  const handleMenuAction = async (action: 'enter' | 'create' | 'join' | 'how-to-play' | 'profile' | 'settings') => {
     audioManager.startAmbience();
     if (action === 'how-to-play' || action === 'settings') {
       setActiveModal(action);
       return;
     }
-    if (!user) {
-      setActiveModal('auth');
+    if (action === 'profile') {
+      setActiveModal(user ? 'profile' : 'auth');
       return;
+    }
+    if (!user) {
+      const err = await continueAsGuest();
+      if (err) {
+        pushToast(err, 'error');
+        setActiveModal('auth');
+        return;
+      }
     }
     if (action === 'enter' || action === 'create') {
       setActiveModal('create');
     } else if (action === 'join') {
       setActiveModal('join');
-    } else if (action === 'profile') {
-      setActiveModal('profile');
     }
   };
 
@@ -125,7 +133,7 @@ export function App() {
               className="rounded-md border border-slate-700 px-4 py-2 text-xs font-medium text-slate-100 transition-colors hover:border-cyan-400 hover:text-cyan-200 whitespace-nowrap shrink-0"
               style={{ backgroundColor: 'rgba(9, 14, 24, 0.84)' }}
             >
-              {user ? user.displayName : 'Sign In'}
+              {user ? (user.isGuest ? `${user.displayName} · Guest` : user.displayName) : 'Sign In'}
             </button>
           </header>
 

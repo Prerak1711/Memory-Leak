@@ -116,6 +116,7 @@ interface AppStore {
   fetchPublicRooms: () => Promise<void>;
   register: (email: string, displayName: string, password: string) => Promise<string | null>;
   login: (email: string, password: string) => Promise<string | null>;
+  continueAsGuest: (displayName?: string) => Promise<string | null>;
   logout: () => Promise<void>;
   updateProfile: (displayName: string, avatarColor: string) => Promise<string | null>;
   connectSocket: (token: string) => void;
@@ -318,6 +319,31 @@ export const useAppStore = create<AppStore>((set, get) => ({
       audioManager.startAmbience();
       audioManager.playJoin();
       get().pushToast(`Welcome back, ${data.user.displayName}.`, 'success');
+      return null;
+    } catch {
+      return 'Unable to reach server.';
+    }
+  },
+
+  continueAsGuest: async (displayName) => {
+    try {
+      const trimmed = displayName?.trim();
+      const body = trimmed ? { displayName: trimmed } : {};
+      const res = await fetch(apiUrl('/api/auth/guest'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(body),
+      });
+      const data = await readJsonSafe<{ token?: string; user?: UserProfile; error?: string }>(res);
+      if (!res.ok) return data?.error ?? `Could not start guest session (HTTP ${res.status}).`;
+      if (!data?.user || !data.token) return 'Unexpected server response starting guest session.';
+      sessionStorage.setItem(TOKEN_KEY, data.token);
+      set({ token: data.token, user: data.user, activeModal: 'none' });
+      get().connectSocket(data.token);
+      audioManager.startAmbience();
+      audioManager.playJoin();
+      get().pushToast(`Playing as ${data.user.displayName} (temporary guest).`, 'success');
       return null;
     } catch {
       return 'Unable to reach server.';

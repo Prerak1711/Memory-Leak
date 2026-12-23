@@ -74,6 +74,7 @@ interface UserRecord {
   passwordHash: string;
   avatarColor: string;
   verifiedAt: number | null;
+  isGuest?: boolean;
   stats: {
     played: number;
     wins: number;
@@ -133,6 +134,10 @@ function checkRateLimit(key: string, maxRequests: number, windowMs: number): boo
   return true;
 }
 
+function isGuestId(userId: string): boolean {
+  return userId.startsWith('gst-');
+}
+
 function toPublicUser(user: UserRecord | PersistedUser): UserProfile {
   return {
     id: user.id,
@@ -140,6 +145,7 @@ function toPublicUser(user: UserRecord | PersistedUser): UserProfile {
     displayName: user.displayName,
     avatarColor: user.avatarColor,
     verifiedAt: user.verifiedAt,
+    ...(('isGuest' in user && user.isGuest) || isGuestId(user.id) ? { isGuest: true } : {}),
     stats: {
       played: user.stats.played,
       wins: user.stats.wins,
@@ -149,6 +155,7 @@ function toPublicUser(user: UserRecord | PersistedUser): UserProfile {
 }
 
 async function getUserById(id: string): Promise<UserRecord | null> {
+  if (isGuestId(id)) return usersById.get(id) ?? null;
   if (isDatabaseReady()) return dbFindUserById(id);
   return usersById.get(id) ?? null;
 }
@@ -164,7 +171,7 @@ async function createSession(userId: string): Promise<{ rawToken: string; expire
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashToken(rawToken);
   const expiresAt = Date.now() + SESSION_TTL_MS;
-  if (isDatabaseReady()) {
+  if (isDatabaseReady() && !isGuestId(userId)) {
     await dbInsertSession(tokenHash, userId, expiresAt);
   } else {
     sessionsByHash.set(tokenHash, { tokenHash, userId, expiresAt });
@@ -175,16 +182,20 @@ async function createSession(userId: string): Promise<{ rawToken: string; expire
 async function getUserFromToken(rawToken: string | undefined | null): Promise<UserRecord | null> {
   if (!rawToken) return null;
   const tokenHash = hashToken(rawToken);
+  // Check ephemeral guest/in-memory sessions first
+  const memSess = sessionsByHash.get(tokenHash);
+  if (memSess) {
+    if (memSess.expiresAt < Date.now()) {
+      sessionsByHash.delete(memSess.tokenHash);
+      if (isGuestId(memSess.userId)) usersById.delete(memSess.userId);
+      return null;
+    }
+    return usersById.get(memSess.userId) ?? null;
+  }
   if (isDatabaseReady()) {
     return dbFindUserBySessionHash(tokenHash);
   }
-  const sess = sessionsByHash.get(tokenHash);
-  if (!sess) return null;
-  if (sess.expiresAt < Date.now()) {
-    sessionsByHash.delete(sess.tokenHash);
-    return null;
-  }
-  return usersById.get(sess.userId) ?? null;
+  return null;
 }
 
 function extractRequestToken(req: express.Request): string | null {
@@ -376,6 +387,11 @@ const LoginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
+const GuestSchema = z.object({
+  displayName: z.string().trim().min(2).max(28).optional(),
+  avatarColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+});
+
 const ProfilePatchSchema = z.object({
   displayName: z.string().trim().min(2).max(28).optional(),
   avatarColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
@@ -499,15 +515,64 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
+app.post('/api/auth/guest', async (req, res) => {
+  const ip = req.ip ?? 'local';
+  if (!checkRateLimit(`guest:${ip}`, 30, 60_000)) {
+    return res.status(429).json({ error: 'Too many guest sessions created. Please wait.' });
+  }
+  const parsed = GuestSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid guest nickname.' });
+  }
+  try {
+    const id = `gst-${crypto.randomUUID()}`;
+    const suffix = crypto.randomInt(1000, 9999);
+    const cleanedName = parsed.data.displayName ? sanitizeText(parsed.data.displayName) : '';
+    const displayName = cleanedName.length >= 2 ? cleanedName : `Guest ${suffix}`;
+    const color =
+      parsed.data.avatarColor ?? AVATAR_COLORS[crypto.randomInt(0, AVATAR_COLORS.length)];
+    const guestUser: UserRecord = {
+      id,
+      email: `guest-${suffix}@temporary.local`,
+      displayName,
+      passwordHash: '',
+      avatarColor: color,
+      verifiedAt: Date.now(),
+      isGuest: true,
+      stats: {
+        played: 0,
+        wins: 0,
+        winsByRole: { investigator: 0, archivist: 0, corrupted: 0 },
+      },
+      createdAt: Date.now(),
+    };
+    usersById.set(id, guestUser);
+    const { rawToken, expiresAt } = await createSession(id);
+    res.cookie(SESSION_COOKIE, rawToken, getSessionCookieOptions(req, expiresAt));
+    return res.status(201).json({
+      token: rawToken,
+      user: toPublicUser(guestUser),
+    });
+  } catch (err) {
+    console.error('[auth/guest] error:', (err as Error).message);
+    return res.status(500).json({ error: 'Unable to start guest session right now.' });
+  }
+});
+
 app.post('/api/auth/logout', async (req, res) => {
   try {
     const raw = extractRequestToken(req);
     if (raw) {
       const tokenHash = hashToken(raw);
-      if (isDatabaseReady()) {
-        await dbDeleteSession(tokenHash);
-      } else {
+      const memSess = sessionsByHash.get(tokenHash);
+      if (memSess) {
         sessionsByHash.delete(tokenHash);
+        if (isGuestId(memSess.userId)) {
+          const stillActive = Array.from(sessionsByHash.values()).some((s) => s.userId === memSess.userId);
+          if (!stillActive) usersById.delete(memSess.userId);
+        }
+      } else if (isDatabaseReady()) {
+        await dbDeleteSession(tokenHash);
       }
     }
   } catch (err) {
@@ -532,6 +597,7 @@ app.get('/api/matches', async (req, res) => {
   try {
     const user = await getUserFromToken(extractRequestToken(req));
     if (!user) return res.status(401).json({ error: 'Not signed in.' });
+    if (isGuestId(user.id)) return res.json({ matches: [] });
     if (isDatabaseReady()) {
       const matches = await dbGetMatchesForUser(user.id, 20);
       return res.json({ matches });
@@ -558,7 +624,7 @@ app.patch('/api/auth/profile', async (req, res) => {
     const nextName = parsed.data.displayName ? sanitizeText(parsed.data.displayName) : undefined;
     const nextColor = parsed.data.avatarColor;
     let updated: UserRecord | null = user;
-    if (isDatabaseReady()) {
+    if (isDatabaseReady() && !isGuestId(user.id)) {
       updated = await dbUpdateUserProfile(user.id, { displayName: nextName, avatarColor: nextColor });
     } else {
       if (nextName) user.displayName = nextName;
@@ -730,19 +796,32 @@ function recordStatsIfResults(room: MatchState): void {
     });
 
   if (isDatabaseReady()) {
-    void dbRecordMatchResult({
-      id: roundKey,
-      roomCode: room.roomCode,
-      scenarioSlug: room.scenarioSlug ?? room.settings.scenarioSlug,
-      round: room.round,
-      winner: winnersTeam,
-      teamScore: room.results.teamScore,
-      requiredScore: room.results.requiredScore,
-      players: participants,
-      createdAt,
-    }).catch((err) => {
-      console.error('[db] Failed to record match result:', (err as Error).message);
-    });
+    const persistedPlayers = participants.filter((p) => !isGuestId(p.userId));
+    for (const gp of participants.filter((p) => isGuestId(p.userId))) {
+      const gu = usersById.get(gp.userId);
+      if (gu) {
+        gu.stats.played += 1;
+        if (gp.won) {
+          gu.stats.wins += 1;
+          gu.stats.winsByRole[gp.role] += 1;
+        }
+      }
+    }
+    if (persistedPlayers.length > 0) {
+      void dbRecordMatchResult({
+        id: roundKey,
+        roomCode: room.roomCode,
+        scenarioSlug: room.scenarioSlug ?? room.settings.scenarioSlug,
+        round: room.round,
+        winner: winnersTeam,
+        teamScore: room.results.teamScore,
+        requiredScore: room.results.requiredScore,
+        players: persistedPlayers,
+        createdAt,
+      }).catch((err) => {
+        console.error('[db] Failed to record match result:', (err as Error).message);
+      });
+    }
     return;
   }
 

@@ -313,6 +313,7 @@ export interface UserProfile {
   displayName: string;
   avatarColor: string;
   verifiedAt: number | null;
+  isGuest?: boolean;
   stats: {
     played: number;
     wins: number;
